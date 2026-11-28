@@ -15,7 +15,7 @@ Safari Tab Group
 [select_tab_group.applescript]   <- clicks the named group in Safari's sidebar
        |
        v
-[export_tabs.applescript]        <- reads every tab's title + URL as JSON
+[export_tabs.applescript]        <- reads every tab's title + URL as plain text
        |
        v
 [stg2gl tagging engine]         <- applies rules from config/rules.json
@@ -491,7 +491,7 @@ safari-to-goodlinks/
 │   └── notify.py                       # macOS notification
 ├── scripts/
 │   ├── select_tab_group.applescript    # Clicks a Tab Group in Safari's sidebar
-│   ├── export_tabs.applescript         # Reads front window tabs as JSON
+│   ├── export_tabs.applescript         # Reads front window tabs (title, URL lines)
 │   ├── export_all_windows.applescript  # Reads every window's tabs (triage)
 │   ├── close_tabs.applescript          # Closes routed tabs (triage)
 │   └── save_to_goodlinks.applescript   # Standalone: save one URL to GoodLinks
