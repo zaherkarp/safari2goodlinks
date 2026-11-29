@@ -1,7 +1,7 @@
 """Tests for the automation layer: auto-send, closing tabs, learning,
 page labels, scheduling and notifications.
 
-Unit tests first, then end-to-end runs through bin/stg2gl-triage with the
+Unit tests first, then end-to-end runs through bin/tab-triage with the
 fake osascript / open / launchctl from helpers.py.
 """
 
@@ -214,8 +214,9 @@ class ScheduleTests(unittest.TestCase):
                 schedule.parse_when(**bad)
 
     def test_plist(self):
-        pl = schedule.build_plist("/usr/bin/python3", "/r/bin/stg2gl-triage", "/r/rules.json", [{"Hour": 9, "Minute": 0}])
-        self.assertEqual(pl["ProgramArguments"], ["/usr/bin/python3", "/r/bin/stg2gl-triage", "--rules", "/r/rules.json", "auto"])
+        pl = schedule.build_plist("/usr/bin/python3", "/r/bin/tab-triage", "/r/rules.json", [{"Hour": 9, "Minute": 0}])
+        self.assertEqual(pl["ProgramArguments"], ["/usr/bin/python3", "/r/bin/tab-triage", "--rules", "/r/rules.json", "auto"])
+        self.assertEqual(pl["Label"], "com.tab-triage.auto")
         self.assertIn("/opt/homebrew/bin", pl["EnvironmentVariables"]["PATH"])
         plistlib.dumps(pl)  # serialisable
 
@@ -224,9 +225,12 @@ class RouteAutomationTests(unittest.TestCase):
     def test_tabs_to_close(self):
         items = [Item("a", "https://a.com/x#frag", "read"), Item("b", "https://mail.google.com/", "skip"),
                  Item("c", "https://keep.me/y", "note"), Item("d", "https://d.com/F_(1)", "bookmark")]
+        cats = {"read": {}, "note": {}, "bookmark": {}, "skip": {}, "movie": {"close_tab": False}}
         cfg = {"close_tabs": True, "close_tabs_keep_domains": ["keep.me"]}
-        self.assertEqual(route.tabs_to_close(items, cfg), ["https://a.com/x", "https://d.com/F_%281%29"])
-        self.assertEqual(route.tabs_to_close(items, {"close_tabs": False}), [])
+        self.assertEqual(route.tabs_to_close(items, cats, cfg), ["https://a.com/x", "https://d.com/F_%281%29"])
+        self.assertEqual(route.tabs_to_close(items, cats, {"close_tabs": False}), [])
+        # Per-category close_tab: movie set to keep tabs open.
+        self.assertEqual(route.tabs_to_close([Item("m", "https://imdb.com/title/tt1/", "movie")], cats, cfg), [])
 
     def test_sent_section_round_trip(self):
         sent = [sent_line(Item("P [1]", "https://arxiv.org/abs/1", "read"), "paper")]
@@ -272,7 +276,7 @@ class AutoE2E(unittest.TestCase):
             text = _read(e.triage)
             self.assertIn("## sent automatically", text)
             self.assertIn("- read: [A paper](https://arxiv.org/abs/2401.00001) (paper)", text)
-            state, items, _w, sent = parse_full(text)
+            state, items, _w, sent = parse_full(text, e.categories)
             self.assertEqual({(it.category, it.url) for it in items},
                              {("read", "https://writer.substack.com/p/essay"), ("unsorted", "https://odd.example/a/b")})
             self.assertEqual(len(sent), 3)
@@ -306,10 +310,9 @@ class AutoE2E(unittest.TestCase):
     def test_close_tabs_off(self):
         with tempfile.TemporaryDirectory() as d:
             e = Env(d, TABS)
-            cfg = json.loads(_read(e.rules))
-            cfg["triage"]["close_tabs"] = False
-            with open(e.rules, "w") as f:
-                json.dump(cfg, f)
+            cfg = e.config()
+            cfg["close_tabs"] = False
+            e.save_config(cfg)
             self.assertEqual(e.run("auto").returncode, 0)
             self.assertFalse(os.path.exists(os.path.join(e.bin, "close.log")))
 
@@ -349,15 +352,14 @@ class PageLabelsE2E(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, LocalServer() as s:
             e = Env(d, [(1, "Bread", s.base + "/recipe"), (1, "Paper", s.base + "/paper.pdf")])
             e.env["NO_PROXY"] = "127.0.0.1"
-            cfg = json.loads(_read(e.rules))
-            cfg["triage"]["page_hints"] = "unsorted"
-            cfg["triage"]["category_rules"].insert(0, {"category": "note", "page": ["recipe"], "why": "recipe page"})
-            with open(e.rules, "w") as f:
-                json.dump(cfg, f)
+            cfg = e.config()
+            cfg["page_hints"] = "unsorted"
+            cfg["category_rules"].insert(0, {"category": "note", "page": ["recipe"], "why": "recipe page"})
+            e.save_config(cfg)
             r = e.run("collect")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("Page labels added:   2", r.stderr)
-            _s, items, _w, _sent = parse_full(_read(e.triage))
+            _s, items, _w, _sent = parse_full(_read(e.triage), e.categories)
             by = {it.url.rsplit("/", 1)[1]: it for it in items}
             self.assertEqual(by["recipe"].category, "note")     # rule opted in
             self.assertIn("page:recipe", by["recipe"].tags)
@@ -373,7 +375,7 @@ class ScheduleE2E(unittest.TestCase):
             r = e.run("schedule", "install", "--weekly", "sun 09:00")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("Full Disk Access", r.stdout)
-            plist = os.path.join(d, "Library", "LaunchAgents", "com.stg2gl.triage.plist")
+            plist = os.path.join(d, "Library", "LaunchAgents", "com.tab-triage.auto.plist")
             with open(plist, "rb") as f:
                 pl = plistlib.load(f)
             self.assertEqual(pl["StartCalendarInterval"], [{"Weekday": 0, "Hour": 9, "Minute": 0}])

@@ -11,7 +11,7 @@ there is no separate rule list to drift out of date:
 
 Because rules are recomputed, they correct themselves. If Z starts moving
 a site's tabs somewhere else, the share drops below `min_share` and the
-rule disappears until a new pattern is clear. `stg2gl-triage forget SITE`
+rule disappears until a new pattern is clear. `tab-triage forget SITE`
 deletes a site's decisions outright.
 
 Learned rules never auto-send. They only change the guess Z reviews.

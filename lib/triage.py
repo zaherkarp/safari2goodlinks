@@ -3,7 +3,7 @@
 Layout:
 
     # Tab triage 2026-11-20 14:05
-    <!-- stg2gl-triage state=pending -->
+    <!-- tab-triage state=pending -->
     <!-- Move lines between sections. ... -->
 
     ## unsorted
@@ -11,19 +11,22 @@ Layout:
 
     ## read
     ## note
-    ## bookmark
+    ## movie
+    ...one section per configured category...
     ## skip
 
 Editing rules (also written into the file as a comment):
   - Move a line to another section to change where it goes.
   - Delete a line to drop it without recording it. It will come back next
     collect if the tab is still open. Put it under "skip" to stop seeing it.
-  - Text after the tags is kept as a comment. For "note" items it is
-    written into the inbox next to the link, so you can jot why it matters.
+  - Text after the tags is kept as a comment. Destinations of type
+    "list" (like the note inbox) write it next to the link.
+  - Lines under a heading that is not a configured category (for example
+    after renaming a category) are kept as unsorted, never dropped.
 
-The state marker is how collect knows whether it may overwrite the file:
-"pending" means edits have not been applied yet and collect refuses to
-clobber them without --force.
+The state marker says whether the file's edits were applied: "pending"
+lines are kept as they are by the next collect, "applied" files only
+carry their unsorted lines forward.
 """
 
 from __future__ import annotations
@@ -31,10 +34,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from classify import CATEGORIES, UNSORTED
-from stg2gl_core import md_escape_link_text, md_escape_url
-
-SECTIONS = (UNSORTED,) + CATEGORIES  # display order in the file
+from classify import DEFAULT_CATEGORIES, UNSORTED
+from core import md_escape_link_text, md_escape_url
 
 # Read-only section listing what the scheduled run already sent, so Z can
 # spot a bad "auto" rule. Its lines are not items (no leading "["), and it
@@ -43,7 +44,7 @@ SENT_SECTION = "sent automatically"
 SENT_COMMENT = ("<!-- Already sent by the scheduled run; listed so you can check the automatic rules.\n"
                 "     Moving these lines does nothing. Cleared on apply. -->")
 
-STATE_RE = re.compile(r"<!--\s*stg2gl-triage state=(\w+)\s*-->")
+STATE_RE = re.compile(r"<!--\s*tab-triage state=(\w+)\s*-->")
 
 # One item line. Link text may contain escaped characters (\[ \] \\), so it
 # is matched as a run of either "\<any char>" or any char except "]" and
@@ -61,13 +62,21 @@ ITEM_RE = re.compile(
 TAG_RE = re.compile(r"`([^`]+)`")
 UNESCAPE_RE = re.compile(r"\\(.)")
 
-HELP_COMMENT = (
-    "<!-- Move lines between sections to change where they go.\n"
-    "     read = GoodLinks, note = Tab inbox, bookmark = Safari import file + Bookmarks inbox,\n"
-    "     skip = never show again, unsorted = decide later (kept for next run).\n"
-    "     Text after the tags is kept as a comment; on notes it goes into the inbox.\n"
-    "     Then run: bin/stg2gl-triage apply -->"
-)
+def help_comment(descriptions) -> str:
+    """The editing help at the top of the file.
+
+    descriptions: {category: "where it goes"}, from
+    destinations.describe_category, so the file always says what the
+    current config does.
+    """
+    rows = [f"       {name:10} -> {where}" for name, where in descriptions.items()]
+    return "\n".join(
+        ["<!-- Move lines between sections to change where they go:"]
+        + rows
+        + [f"       {UNSORTED:10} -> decide later (kept for next run)",
+           "     Text after the tags is kept as a comment where the destination allows it.",
+           "     Then run: bin/tab-triage apply -->"]
+    )
 
 
 @dataclass
@@ -93,17 +102,21 @@ def sent_line(it, why: str) -> str:
     return f"- {it.category}: [{md_escape_link_text(it.title or it.url)}]({md_escape_url(it.url)}) ({why})"
 
 
-def render(items, generated_at: str, state: str = "pending", sent=()) -> str:
+def render(items, generated_at: str, state: str = "pending", sent=(), descriptions=None) -> str:
     """Render items into the triage file text, grouped by category.
 
+    descriptions: {category: "where it goes"} in display order; defaults to
+    the four built-in categories. Sections are unsorted first, then these.
     sent: ready-made lines (see sent_line) for the "sent automatically"
     section, which is omitted when empty.
     """
-    by_cat = {s: [] for s in SECTIONS}
+    descriptions = descriptions or {c: c for c in DEFAULT_CATEGORIES}
+    sections = (UNSORTED,) + tuple(descriptions)
+    by_cat = {s: [] for s in sections}
     for it in items:
         by_cat.get(it.category, by_cat[UNSORTED]).append(it)
-    parts = [f"# Tab triage {generated_at}", f"<!-- stg2gl-triage state={state} -->", HELP_COMMENT, ""]
-    for s in SECTIONS:
+    parts = [f"# Tab triage {generated_at}", f"<!-- tab-triage state={state} -->", help_comment(descriptions), ""]
+    for s in sections:
         parts.append(f"## {s}")
         parts.extend(it.to_line() for it in by_cat[s])
         parts.append("")
@@ -124,25 +137,29 @@ def parse_line(line: str, category: str):
     return Item(title=title, url=m.group(2), category=category, tags=tags, comment=comment)
 
 
-def parse(text: str):
+def parse(text: str, categories=DEFAULT_CATEGORIES):
     """Parse a triage file. Returns (state, items, warnings); see parse_full."""
-    state, items, warnings, _sent = parse_full(text)
+    state, items, warnings, _sent = parse_full(text, categories)
     return state, items, warnings
 
 
-def parse_full(text: str):
+def parse_full(text: str, categories=DEFAULT_CATEGORIES):
     """Parse a triage file.
 
-    Returns (state, items, warnings, sent). Items before the first known
-    heading, or under a heading that is not a category, are reported in
-    warnings and dropped rather than guessed at. `sent` holds the raw
+    Returns (state, items, warnings, sent). Items before the first heading,
+    or under a heading that is not a configured category, are kept as
+    unsorted with a warning: losing a tab because a category was renamed
+    would be worse than asking Z to place it again. `sent` holds the raw
     lines of the "sent automatically" section, kept so a later collect
     can carry them forward until apply clears them.
     """
+    sections = (UNSORTED,) + tuple(categories)
     state = None
     items, warnings, sent = [], [], []
     current = None  # None = no section yet; "" = unknown section
-    for n, line in enumerate(text.splitlines(), 1):
+    # Split on "\n" only (dropping a CR from CRLF files). splitlines() would
+    # also split on U+2028 and similar, which can appear inside a title.
+    for n, line in enumerate((ln.rstrip("\r") for ln in text.split("\n")), 1):
         if state is None:
             m = STATE_RE.search(line)
             if m:
@@ -153,9 +170,10 @@ def parse_full(text: str):
             if name == SENT_SECTION:
                 current = SENT_SECTION
                 continue
-            current = name if name in SECTIONS else ""
+            current = name if name in sections else ""
             if current == "":
-                warnings.append(f"line {n}: unknown section {line[3:].strip()!r}; its items are ignored")
+                warnings.append(f"line {n}: section {line[3:].strip()!r} is not a configured category; "
+                                "its lines are kept as unsorted")
             continue
         if current == SENT_SECTION:
             if line.startswith("- "):
@@ -164,8 +182,7 @@ def parse_full(text: str):
         it = parse_line(line, current or UNSORTED)
         if it is None:
             continue
-        if not current:
-            warnings.append(f"line {n}: item outside a known section, ignored: {it.url}")
-            continue
+        if current is None:
+            warnings.append(f"line {n}: line before any section, kept as unsorted: {it.url}")
         items.append(it)
     return state, items, warnings, sent

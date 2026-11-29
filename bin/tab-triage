@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""stg2gl-triage: get Safari tabs out and sorted into read / note / bookmark.
+"""tab-triage: get Safari tabs out and sorted into whatever categories you define.
 
   collect   Read tabs from every Safari window, Tab Groups, and iCloud Tabs
             (iPhone/iPad). Drop unsaveable URLs and anything already routed,
             guess a category for each, and add them to the triage file.
   (edit)    Open the triage file, move lines between sections.
-  apply     Send each section to its destination, close those tabs, record
+  apply     Send each section to its destinations, close those tabs, record
             what you changed so the guesses improve, and clear the file.
   auto      What the schedule runs: collect, send tabs matched by rules
             marked "auto" straight away, close them, and notify you.
-  status    Triage file, ledger, learned rules, and whether page labels
-            would help.
+  status    Categories, triage file, ledger, learned rules, and whether
+            page labels would help.
   forget    Drop what was learned about one site.
   schedule  install | remove | run-now | show the launchd job for `auto`.
 
-Config lives in the "triage" section of config/rules.json (or --rules).
-See README.md, "Triage: tabs to read / note / bookmark".
+Config: config/rules.json (or --rules / $RULES_FILE). Categories and their
+destinations are defined there under "categories". See README.md.
 """
 
 from __future__ import annotations
@@ -37,42 +37,50 @@ REPO_DIR = os.path.dirname(os.path.dirname(SCRIPT))
 sys.path.insert(0, os.path.join(REPO_DIR, "lib"))
 
 import collect  # noqa: E402
+import core  # noqa: E402
+import destinations  # noqa: E402
 import hints  # noqa: E402
 import learn  # noqa: E402
 import route  # noqa: E402
 import schedule  # noqa: E402
-import stg2gl_core as core  # noqa: E402
-from classify import CATEGORIES, UNSORTED, Classifier  # noqa: E402
+from classify import UNSORTED, Classifier  # noqa: E402
 from notify import notify  # noqa: E402
 from triage import Item, parse_full, render, sent_line  # noqa: E402
 
 SAFARI_DIR = "~/Library/Containers/com.apple.Safari/Data/Library/Safari"
-ALL_SECTIONS = (UNSORTED,) + CATEGORIES
 
-# Defaults for every key in the "triage" section. A rules.json that omits
-# the section still works; it just has no category rules, so everything
-# except bare domains lands in "unsorted".
+# The four categories used when rules.json has no "categories" key.
+DEFAULT_CATEGORIES = {
+    "read": {"send": [{"type": "goodlinks"}]},
+    "note": {"send": [{"type": "list", "file": "Tab inbox.md"}]},
+    "bookmark": {"send": [{"type": "safari_bookmarks"},
+                          {"type": "list", "file": "bookmarks/Bookmarks inbox.md",
+                           "group_by_tag": True, "tags": False}]},
+    "skip": {"send": [], "close_tab": False},
+}
+
+# Defaults for every setting. A rules.json can leave any of these out.
 DEFAULTS = {
     # Where Obsidian keeps the vault in iCloud. Same path the vault's own
-    # backup script (wintermute scripts/icloud-backup) reads from.
+    # backup script (wintermute scripts/icloud-backup) reads from. Relative
+    # "file" paths in destinations are inside this folder.
     "vault_path": "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/Wintermute",
-    "note_inbox": "Tab inbox.md",                      # relative to vault_path
-    "bookmark_inbox": "bookmarks/Bookmarks inbox.md",  # relative to vault_path
     # Outside the vault by default: it is a scratch file rewritten on every
     # run, and the vault is backed up to git daily.
-    "triage_file": "~/Documents/stg2gl/triage.md",
-    "ledger": "~/.stg2gl/ledger.db",
-    "bookmarks_html_dir": "~/Downloads",
+    "triage_file": "~/Documents/tab-triage/triage.md",
+    "ledger": "~/.tab-triage/ledger.db",
+    "throttle_ms": 50,             # pause between GoodLinks saves
+    "group_tag_format": "tg/{group}",
     "bookmark_bare_domains": True,
-    # Option 2: let `auto` send tabs matched by rules marked "auto": true.
+    # Let `auto` send tabs matched by rules marked "auto": true.
     "auto_route": True,
-    # Option 5: close tabs in open windows after they are routed. Never
-    # applies to "skip". Domains listed here are never closed.
+    # Close tabs in open windows after they are routed. Per category with
+    # "close_tab"; "skip" defaults to false. Domains listed here never close.
     "close_tabs": True,
     "close_tabs_keep_domains": [],
-    # Option 3: learn from what you move by hand.
+    # Learn from what you move by hand.
     "learn": {"enabled": True, "min_count": 3, "min_share": 0.8},
-    # Option 4: download pages to read their own labels.
+    # Download pages to read their own labels.
     # "off" | "unsorted" (only tabs no rule placed) | "all"
     "page_hints": "off",
     "page_hints_max": 150,
@@ -93,6 +101,7 @@ DEFAULTS = {
             "exclude_devices": [],
         },
     },
+    "categories": DEFAULT_CATEGORIES,
     "category_rules": [],
 }
 
@@ -102,11 +111,15 @@ DEFAULTS = {
 # ---------------------------------------------------------------------------
 
 def load_config(rules_path: str):
-    """Return (full rules.json dict, triage section merged over DEFAULTS)."""
+    """Return the settings from rules.json merged over DEFAULTS.
+
+    Exits with a clear message if "categories" is malformed, so a typo is
+    caught by the next collect rather than by a failed apply days later.
+    """
     with open(rules_path, encoding="utf-8") as f:
         cfg = json.load(f)
     tcfg = copy.deepcopy(DEFAULTS)
-    for k, v in cfg.get("triage", {}).items():
+    for k, v in cfg.items():
         if k == "sources" and isinstance(v, dict):
             # Merge one level deeper so setting sources.icloud.enabled does
             # not wipe out the default db_path.
@@ -117,16 +130,37 @@ def load_config(rules_path: str):
                     tcfg["sources"][sk] = sv
         elif k == "learn" and isinstance(v, dict):
             tcfg["learn"].update(v)
+        elif k == "categories":
+            tcfg[k] = v  # replaced as a whole: the order is the section order
         else:
             tcfg[k] = v
+    # "skip" always exists, so skip rules and the skip section always work.
+    tcfg["categories"].setdefault("skip", {"send": [], "close_tab": False})
+    try:
+        destinations.validate_categories(tcfg["categories"])
+    except destinations.ConfigError as e:
+        raise SystemExit(f"Error in {rules_path}: {e}")
     if tcfg["page_hints"] not in ("off", "unsorted", "all"):
         warn(f'Warning: page_hints must be "off", "unsorted" or "all"; got {tcfg["page_hints"]!r}. Using "off".')
         tcfg["page_hints"] = "off"
-    return cfg, tcfg
+    return tcfg
 
 
 def warn(msg):
     print(msg, file=sys.stderr)
+
+
+def category_names(tcfg):
+    return tuple(tcfg["categories"])
+
+
+def all_sections(tcfg):
+    return (UNSORTED,) + category_names(tcfg)
+
+
+def descriptions(tcfg):
+    """{category: "where it goes"} for the triage file's help comment."""
+    return {name: destinations.describe_category(cat) for name, cat in tcfg["categories"].items()}
 
 
 @contextmanager
@@ -140,29 +174,35 @@ def run_lock(tcfg):
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit("Another stg2gl-triage run is in progress. Try again in a minute.")
+            raise SystemExit("Another tab-triage run is in progress. Try again in a minute.")
         yield
     finally:
         f.close()  # closing releases the lock
 
 
-def write_triage(path, items, state, sent=(), note=""):
+def write_triage(path, items, state, tcfg, sent=(), note=""):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write(render(items, datetime.now().strftime("%Y-%m-%d %H:%M") + note, state=state, sent=sent))
+        f.write(render(items, datetime.now().strftime("%Y-%m-%d %H:%M") + note,
+                       state=state, sent=sent, descriptions=descriptions(tcfg)))
     os.replace(tmp, path)  # atomic: a crash never leaves half a file
+
+
+def read_triage(path, tcfg):
+    with open(path, encoding="utf-8") as f:
+        return parse_full(f.read(), category_names(tcfg))
 
 
 def make_classifier(tcfg, ledger):
     lc = tcfg["learn"]
     learned = learn.learned_rules(ledger.conn, lc["min_count"], lc["min_share"]) if lc.get("enabled", True) else []
-    return Classifier(tcfg, learned), learned
+    return Classifier(tcfg, category_names(tcfg), learned), learned
 
 
 def close_tabs(items, tcfg, dry_run=False):
-    """Close routed tabs (option 5). Returns count; warns instead of failing."""
-    keys = route.tabs_to_close(items, tcfg)
+    """Close routed tabs. Returns count; warns instead of failing."""
+    keys = route.tabs_to_close(items, tcfg["categories"], tcfg)
     if not keys or dry_run:
         return 0
     try:
@@ -176,10 +216,10 @@ def close_tabs(items, tcfg, dry_run=False):
 # collect / auto
 # ---------------------------------------------------------------------------
 
-def gather(tcfg, cfg, only):
+def gather(tcfg, only):
     """Run each enabled collector. Returns (records, per-source counts)."""
     src = tcfg["sources"]
-    gtf = cfg.get("group_tag_format", "tg/{group}")
+    gtf = tcfg.get("group_tag_format", "tg/{group}")
     jobs = []
     if "windows" in only and src.get("windows", True):
         jobs.append(("windows", lambda: collect.from_windows(REPO_DIR)))
@@ -268,19 +308,20 @@ def add_page_labels(items, guesses, classifier, tcfg):
 
 
 def cmd_collect(args):
-    cfg, tcfg = load_config(args.rules)
+    tcfg = load_config(args.rules)
     path = os.path.expanduser(args.file or tcfg["triage_file"])
     auto = getattr(args, "auto", False)
     with run_lock(tcfg):
-        return _collect(args, cfg, tcfg, path, auto)
+        return _collect(args, tcfg, path, auto)
 
 
-def _collect(args, cfg, tcfg, path, auto):
+def _collect(args, tcfg, path, auto):
     # 1. What is already in the triage file stays, with Z's edits.
     existing, sent = [], []
     if os.path.exists(path) and not args.force:
-        with open(path, encoding="utf-8") as f:
-            state, old_items, _w, old_sent = parse_full(f.read())
+        state, old_items, warnings, old_sent = read_triage(path, tcfg)
+        for w in warnings:
+            warn(f"Warning: {w}")
         if state == "applied":
             # After apply only unsorted lines remain; bring them back.
             existing = [it for it in old_items if it.category == UNSORTED]
@@ -289,7 +330,7 @@ def _collect(args, cfg, tcfg, path, auto):
             # the record of what was already sent automatically.
             existing, sent = old_items, old_sent
 
-    rules = core.TagRules(cfg)
+    rules = core.TagRules(tcfg)
     ledger = route.Ledger(tcfg["ledger"])
     try:
         classifier, _learned = make_classifier(tcfg, ledger)
@@ -298,7 +339,7 @@ def _collect(args, cfg, tcfg, path, auto):
         existing = [it for it in existing if args.include_seen or not ledger.seen(it.url)]
 
         # 2. New tabs: gather, filter, guess, optionally label.
-        records, counts = gather(tcfg, cfg, set(args.only))
+        records, counts = gather(tcfg, set(args.only))
         new, stats = new_items_from(records, existing, rules, ledger, args.include_seen)
         guesses = {id(it): classifier.classify(it.url, it.title, it.tags) for it in new}
         labeled = add_page_labels(new, guesses, classifier, tcfg)  # 0 when page_hints is off
@@ -329,9 +370,10 @@ def _collect(args, cfg, tcfg, path, auto):
             ledger.commit()
             routed = {"routed": {}, "failed": [], "routed_items": []}
             if send_now:
-                groups = {c: [it for it in send_now if it.category == c] for c in CATEGORIES}
-                throttle = int(cfg.get("throttle_ms", 50))
-                routed = route.route_batch(groups, tcfg, throttle, ledger, datetime.now(), learn=False)
+                groups = {c: [it for it in send_now if it.category == c] for c in category_names(tcfg)}
+                throttle = int(tcfg.get("throttle_ms", 50))
+                routed = route.route_batch(groups, tcfg["categories"], tcfg, throttle, ledger,
+                                           datetime.now(), learn=False)
                 for it in routed["routed_items"]:
                     sent.append(sent_line(it, guesses[id(it)].why))
                 # A failed auto send goes back to review in its section.
@@ -340,14 +382,14 @@ def _collect(args, cfg, tcfg, path, auto):
                     review.append(it)
                 ledger.commit()
             closed = close_tabs(routed["routed_items"], tcfg)
-            write_triage(path, existing + review, "pending", sent)
+            write_triage(path, existing + review, "pending", tcfg, sent)
             ledger.prune_guesses(core.url_key(it.url) for it in existing + review)
             ledger.commit()
     finally:
         ledger.close()
 
     in_file = existing + review
-    per_cat = {c: sum(1 for it in in_file if it.category == c) for c in ALL_SECTIONS}
+    per_cat = {c: sum(1 for it in in_file if it.category == c) for c in all_sections(tcfg)}
     sent_n = len(routed["routed_items"])
 
     warn("")
@@ -373,7 +415,7 @@ def _collect(args, cfg, tcfg, path, auto):
     else:
         warn(f"Wrote {path}")
         if sum(per_cat.values()):
-            warn("Edit it, then run: stg2gl-triage apply")
+            warn("Edit it, then run: tab-triage apply")
 
     if getattr(args, "notify", False) and not args.dry_run and (new or sent_n):
         to_sort = sum(per_cat.values())
@@ -391,53 +433,54 @@ def _collect(args, cfg, tcfg, path, auto):
 # ---------------------------------------------------------------------------
 
 def cmd_apply(args):
-    cfg, tcfg = load_config(args.rules)
+    tcfg = load_config(args.rules)
     path = os.path.expanduser(args.file or tcfg["triage_file"])
     if not os.path.exists(path):
-        warn(f"Error: no triage file at {path}. Run `stg2gl-triage collect` first.")
+        warn(f"Error: no triage file at {path}. Run `tab-triage collect` first.")
         return 1
     with run_lock(tcfg):
-        return _apply(args, cfg, tcfg, path)
+        return _apply(args, tcfg, path)
 
 
-def _apply(args, cfg, tcfg, path):
-    with open(path, encoding="utf-8") as f:
-        state, items, warnings, _sent = parse_full(f.read())
+def _apply(args, tcfg, path):
+    state, items, warnings, _sent = read_triage(path, tcfg)
     for w in warnings:
         warn(f"Warning: {w}")
     if state == "applied" and not args.force:
         warn(f"Nothing to apply: {path} was already applied. Run collect for a fresh batch.")
         return 0
 
-    groups = {c: [it for it in items if it.category == c] for c in ALL_SECTIONS}
-    throttle = args.throttle if args.throttle is not None else int(cfg.get("throttle_ms", 50))
+    cats = tcfg["categories"]
+    names = category_names(tcfg)
+    groups = {c: [it for it in items if it.category == c] for c in all_sections(tcfg)}
+    throttle = args.throttle if args.throttle is not None else int(tcfg.get("throttle_ms", 50))
     vault = os.path.expanduser(tcfg["vault_path"])
 
     if args.dry_run:
-        for it in groups["read"]:
-            print(f"[read    ] GoodLinks  {it.url}  tags: {' '.join(it.tags)}")
-        for it in groups["note"]:
-            print(f"[note    ] {os.path.join(vault, tcfg['note_inbox'])}  {it.url}")
-        for it in groups["bookmark"]:
-            print(f"[bookmark] {tcfg['bookmarks_html_dir']} + {os.path.join(vault, tcfg['bookmark_inbox'])}  {it.url}")
-        for it in groups["skip"]:
-            print(f"[skip    ] ledger only  {it.url}")
-        n_close = len(route.tabs_to_close([it for c in route.CLOSE_AFTER for it in groups[c]], tcfg))
+        width = max(len(c) for c in names)
+        for c in names:
+            where = destinations.describe_category(cats[c])
+            for it in groups[c]:
+                tags = f"  tags: {' '.join(it.tags)}" if it.tags else ""
+                print(f"[{c:{width}}] {where}  {it.url}{tags}")
+        n_close = len(route.tabs_to_close([it for c in names for it in groups[c]], cats, tcfg))
         warn(f"Dry run: nothing written. Would close up to {n_close} tabs. "
              f"unsorted={len(groups[UNSORTED])} stays in the file.")
         return 0
 
     # Pre-flight every destination BEFORE writing anything, so a missing
     # app or wrong vault path cannot leave a half-applied batch behind.
-    if groups["read"]:
-        core.check_goodlinks_available()  # exits 1 if GoodLinks is missing
-    if (groups["note"] or groups["bookmark"]) and not os.path.isdir(vault):
-        warn(f"Error: vault not found at {vault}. Set triage.vault_path in {args.rules}.")
+    used = [d for c in names if groups[c] for d in cats[c].get("send", [])]
+    if any(d["type"] == "goodlinks" for d in used) and not core.goodlinks_available():
+        warn("Error: GoodLinks.app not found, and some lines are in a category that sends to it.")
+        return 1
+    if any(destinations.needs_vault(d) for d in used) and not os.path.isdir(vault):
+        warn(f"Error: vault not found at {vault}. Set vault_path in {args.rules}.")
         return 1
 
     ledger = route.Ledger(tcfg["ledger"])
     try:
-        res = route.route_batch({c: groups[c] for c in CATEGORIES}, tcfg, throttle, ledger,
+        res = route.route_batch({c: groups[c] for c in names}, cats, tcfg, throttle, ledger,
                                 datetime.now(), learn=tcfg["learn"].get("enabled", True))
     finally:
         ledger.close()
@@ -448,14 +491,16 @@ def _apply(args, cfg, tcfg, path):
     # The "sent automatically" list is dropped: Z has now seen it.
     failed = res["failed"]
     remaining = groups[UNSORTED] + [it for it, _ in failed]
-    write_triage(path, remaining, "pending" if failed else "applied", note=" (after apply)")
+    write_triage(path, remaining, "pending" if failed else "applied", tcfg, note=" (after apply)")
 
     warn("")
     warn("=== Apply Report ===")
-    for c in CATEGORIES:
-        warn(f"{c + ':':10} {res['routed'][c]} routed")
-    warn(f"unsorted:  {len(groups[UNSORTED])} kept for next time")
-    warn(f"closed:    {closed} tabs")
+    width = max(len(c) for c in names) + 1
+    for c in names:
+        if groups[c] or res["routed"][c]:
+            warn(f"{c + ':':{width}} {res['routed'][c]} routed")
+    warn(f"{'unsorted:':{width}} {len(groups[UNSORTED])} kept for next time")
+    warn(f"{'closed:':{width}} {closed} tabs")
     for p in res["written"]:
         warn(f"Wrote {p}")
     if any(p.endswith(".html") for p in res["written"]):
@@ -466,7 +511,7 @@ def _apply(args, cfg, tcfg, path):
         for it, why in failed:
             warn(f"  {it.url}")
             warn(f"    {it.title[:60]}  [{why}]")
-    total = sum(len(groups[c]) for c in CATEGORIES)
+    total = sum(len(groups[c]) for c in names)
     status = "PARTIAL_FAILURE" if failed else "OK"
     warn("")
     warn(f"Done. total={total} saved={sum(res['routed'].values())} skipped={len(groups[UNSORTED])} "
@@ -479,12 +524,17 @@ def _apply(args, cfg, tcfg, path):
 # ---------------------------------------------------------------------------
 
 def cmd_status(args):
-    _cfg, tcfg = load_config(args.rules)
+    tcfg = load_config(args.rules)
     path = os.path.expanduser(args.file or tcfg["triage_file"])
+    print("Categories:")
+    width = max(len(c) for c in category_names(tcfg))
+    for name, where in descriptions(tcfg).items():
+        closes = "" if route.closes_tabs(name, tcfg["categories"]) else "  (tabs stay open)"
+        print(f"  {name:{width}} -> {where}{closes}")
+    print("")
     if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            state, items, _w, sent = parse_full(f.read())
-        counts = {c: sum(1 for it in items if it.category == c) for c in ALL_SECTIONS}
+        state, items, _w, sent = read_triage(path, tcfg)
+        counts = {c: sum(1 for it in items if it.category == c) for c in all_sections(tcfg)}
         print(f"Triage file: {path}  state={state or 'unknown'}")
         print("  " + "  ".join(f"{c}={n}" for c, n in counts.items()) + f"  sent-automatically={len(sent)}")
     else:
@@ -539,7 +589,7 @@ def cmd_status(args):
 
 
 def cmd_forget(args):
-    _cfg, tcfg = load_config(args.rules)
+    tcfg = load_config(args.rules)
     ledger = route.Ledger(tcfg["ledger"])
     try:
         site = core.site_of("https://" + args.site) if "://" not in args.site else core.site_of(args.site)
@@ -571,7 +621,7 @@ def cmd_schedule(args):
             print(f"  1. Give Full Disk Access to:  {python}")
             print("     (System Settings > Privacy & Security > Full Disk Access, '+', then Cmd-Shift-G to paste the path.)")
             print("     Needed for Tab Groups and iPhone/iPad tabs.")
-            print("  2. Run `stg2gl-triage schedule run-now` while you are at the Mac and click Allow")
+            print("  2. Run `tab-triage schedule run-now` while you are at the Mac and click Allow")
             print("     on the 'wants to control Safari' prompts.")
         elif args.action == "remove":
             print("Removed." if schedule.remove() else "No schedule was installed.")
@@ -592,7 +642,7 @@ def cmd_schedule(args):
 
 def main(argv=None):
     default_rules = os.environ.get("RULES_FILE", os.path.join(REPO_DIR, "config", "rules.json"))
-    p = argparse.ArgumentParser(prog="stg2gl-triage", description=__doc__.split("\n\n")[0])
+    p = argparse.ArgumentParser(prog="tab-triage", description=__doc__.split("\n\n")[0])
     p.add_argument("--rules", default=default_rules, help="rules JSON (default: config/rules.json or $RULES_FILE)")
     p.add_argument("--file", help="triage file path (default: triage.triage_file in rules)")
     sub = p.add_subparsers(dest="cmd", required=True)

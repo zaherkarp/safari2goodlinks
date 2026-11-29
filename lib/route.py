@@ -1,33 +1,20 @@
-"""Destinations for triaged tabs, plus the ledger of what was already routed.
+"""Routing triaged tabs to their destinations, and the ledger of what
+was already routed.
 
-    read      -> GoodLinks (stg2gl_core.save_goodlinks)
-    note      -> <vault>/Tab inbox.md            (append_note_inbox)
-    bookmark  -> Netscape HTML for Safari import (write_bookmarks_html)
-                 + <vault>/bookmarks/Bookmarks inbox.md (append_bookmark_inbox)
-    skip      -> ledger only, so the tab stops reappearing
-
-Writers only ever append to vault notes. They never rewrite or reorder
-what is already there, because Z edits those notes by hand.
+Which destinations a category uses comes from "categories" in rules.json;
+the writers themselves live in destinations.py. This module decides the
+order, handles failures per item or per category, and records results.
 """
 
 from __future__ import annotations
 
-import html
 import os
 import sqlite3
 from datetime import datetime, timezone
 
-import stg2gl_core as core
-from stg2gl_core import site_of, url_key
-
-# Tags that say where a tab came from rather than what it is about. They are
-# kept on GoodLinks saves but ignored when picking a topic heading.
-SOURCE_TAG_PREFIXES = ("tg/", "device/")
-SOURCE_TAGS = {"window"}
-
-
-def topic_tags(tags):
-    return [t for t in tags if t not in SOURCE_TAGS and not t.startswith(SOURCE_TAG_PREFIXES)]
+import core
+import destinations as dest
+from core import site_of, url_key
 
 
 # ---------------------------------------------------------------------------
@@ -35,7 +22,7 @@ def topic_tags(tags):
 # ---------------------------------------------------------------------------
 
 class Ledger:
-    """SQLite state for stg2gl-triage (default ~/.stg2gl/ledger.db).
+    """SQLite state for tab-triage (default ~/.tab-triage/ledger.db).
 
     Tables:
       routed     every URL already routed, keyed by url_key(). collect
@@ -156,201 +143,94 @@ class Ledger:
 
 
 # ---------------------------------------------------------------------------
-# Vault notes
-# ---------------------------------------------------------------------------
-
-NOTE_INBOX_HEADER = (
-    "# Tab inbox\n\n"
-    "Tabs triaged as informative notes by stg2gl-triage. "
-    "Turn each into a note or fold it into an existing one, then delete the line.\n"
-)
-
-BOOKMARK_INBOX_HEADER = (
-    "# Bookmarks inbox\n\n"
-    "Tabs triaged as bookmarks (places, not things) by stg2gl-triage. "
-    "The same links are in the Safari import file. "
-    "Move each into its list note (Gear Shops, Companies of Interest, ...) or delete it.\n"
-)
-
-
-def _append(path: str, header: str, body: str):
-    """Append body to a note, creating it with header if it does not exist.
-
-    Refuses to create missing parent folders outside the vault root: if
-    the folder is missing, the vault path is probably wrong, and writing a
-    stray tree somewhere is worse than failing.
-    """
-    parent = os.path.dirname(path)
-    if parent and not os.path.isdir(parent):
-        raise FileNotFoundError(f"folder does not exist: {parent} (check triage.vault_path)")
-    new = not os.path.exists(path)
-    with open(path, "a", encoding="utf-8") as f:
-        if new:
-            f.write(header)
-        f.write(body)
-
-
-def append_note_inbox(path: str, items, date: str):
-    """Add a dated section of note items. Comments ride along after the link."""
-    lines = [it.to_line() for it in items]
-    _append(path, NOTE_INBOX_HEADER, f"\n## {date}\n\n" + "\n".join(lines) + "\n")
-
-
-def append_bookmark_inbox(path: str, items, date: str):
-    """Add a dated section, grouped under H3 headings by first topic tag.
-
-    Items with no topic tag go under "other". Group order follows first
-    appearance so related tabs stay together as collected.
-    """
-    groups = {}
-    for it in items:
-        topics = topic_tags(it.tags)
-        groups.setdefault(topics[0] if topics else "other", []).append(it)
-    parts = [f"\n## {date}\n"]
-    for topic, its in groups.items():
-        parts.append(f"\n### {topic}\n")
-        # Bookmark lists in the vault (gear/gear-shops.md) use bare links,
-        # so drop the tags here; the topic heading carries that information.
-        for it in its:
-            bare = type(it)(title=it.title, url=it.url, category=it.category, tags=[], comment=it.comment)
-            parts.append(bare.to_line() + "\n")
-    _append(path, BOOKMARK_INBOX_HEADER, "".join(parts))
-
-
-# ---------------------------------------------------------------------------
-# Safari import file
-# ---------------------------------------------------------------------------
-
-def bookmarks_html(items, folder: str) -> str:
-    """Netscape bookmark file, the format Safari's File > Import From >
-    Bookmarks HTML File reads. All links go into one folder named `folder`,
-    which Safari places inside its "Imported" folder.
-    """
-    now = int(datetime.now(timezone.utc).timestamp())
-    rows = []
-    for it in items:
-        rows.append(
-            f'        <DT><A HREF="{html.escape(it.url, quote=True)}" ADD_DATE="{now}">'
-            f"{html.escape(it.title or it.url)}</A>"
-        )
-    return (
-        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
-        '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n'
-        "<TITLE>Bookmarks</TITLE>\n"
-        "<H1>Bookmarks</H1>\n"
-        "<DL><p>\n"
-        f"    <DT><H3 ADD_DATE=\"{now}\">{html.escape(folder)}</H3>\n"
-        "    <DL><p>\n"
-        + "\n".join(rows)
-        + "\n    </DL><p>\n"
-        "</DL><p>\n"
-    )
-
-
-def write_bookmarks_html(out_dir: str, items, stamp: str) -> str:
-    """Write the import file and return its path. Never overwrites: the
-    filename carries date and time, with a counter if that still collides."""
-    out_dir = os.path.expanduser(out_dir)
-    if not os.path.isdir(out_dir):
-        raise FileNotFoundError(f"folder does not exist: {out_dir} (check triage.bookmarks_html_dir)")
-    base = os.path.join(out_dir, f"stg2gl-bookmarks-{stamp}")
-    path, n = base + ".html", 1
-    while os.path.exists(path):
-        n += 1
-        path = f"{base}-{n}.html"
-    with open(path, "x", encoding="utf-8") as f:
-        f.write(bookmarks_html(items, f"From tabs {stamp}"))
-    return path
-
-
-# ---------------------------------------------------------------------------
 # Routing a batch (shared by `apply` and the scheduled `auto` run)
 # ---------------------------------------------------------------------------
 
-# Tabs routed to these categories are closed afterwards when close_tabs is
-# on. "skip" is deliberately absent: skipped tabs are things like webmail
-# and calendars, which you are probably still using.
-CLOSE_AFTER = ("read", "note", "bookmark")
+def route_batch(groups, categories, tcfg, throttle_ms: int, ledger, now, learn: bool):
+    """Send each category's items to that category's destinations.
 
+    groups:     {category: [Item]}; "unsorted" is ignored.
+    categories: the "categories" config (validated).
+    learn:      True for apply (Z made these choices, record decisions);
+                False for auto (the tool made them, nothing to learn).
 
-def route_batch(groups, tcfg, throttle_ms: int, ledger, now, learn: bool):
-    """Send each category to its destination.
+    Order inside a category: GoodLinks first, one item at a time, so a
+    failure drops only that item; then the file-based destinations, each
+    all-or-nothing for the items still in play. An item counts as routed
+    only if every destination of its category succeeded.
 
-    groups: {category: [Item]} for read/note/bookmark/skip.
-    learn:  True for apply (Z made these choices, record decisions);
-            False for auto (the tool made them, nothing to learn).
-
-    Never raises for a destination failure: failed items are returned so
-    the caller can keep them in the triage file for a retry. Returns
+    Never raises for a destination failure. Returns
     {"routed": {cat: n}, "routed_items": [Item], "failed": [(Item, why)],
      "written": [path]}.
     """
     date, stamp = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m-%d-%H%M")
-    vault = os.path.expanduser(tcfg["vault_path"])
-    note_path = os.path.join(vault, tcfg["note_inbox"])
-    bm_path = os.path.join(vault, tcfg["bookmark_inbox"])
-    res = {"routed": {c: 0 for c in ("read", "note", "bookmark", "skip")},
-           "routed_items": [], "failed": [], "written": []}
+    vault = tcfg["vault_path"]
+    res = {"routed": {c: 0 for c in categories}, "routed_items": [], "failed": [], "written": []}
+    gl_ok = None  # checked lazily, once
 
-    def done(items, cat):
-        for it in items:
+    for cat, items in groups.items():
+        if cat not in categories or not items:
+            continue
+        sends = categories[cat].get("send", [])
+        live = list(items)
+
+        for d in (d for d in sends if d["type"] == "goodlinks"):
+            if gl_ok is None:
+                gl_ok = core.goodlinks_available()
+            if not gl_ok:
+                res["failed"].extend((it, "GoodLinks.app not found") for it in live)
+                live = []
+                break
+            kept = []
+            for it in live:
+                r = core.save_goodlinks(it.url, it.tags if d.get("tags", True) else [], throttle_ms)
+                if r is True:
+                    kept.append(it)
+                else:
+                    res["failed"].append((it, f"GoodLinks: {r}"))
+            live = kept
+
+        for d in (d for d in sends if d["type"] != "goodlinks"):
+            if not live:
+                break
+            try:
+                if d["type"] == "list":
+                    path = dest.write_list(d, live, vault, date)
+                elif d["type"] == "media_list":
+                    path = dest.write_media_list(d, live, vault)
+                else:  # safari_bookmarks
+                    path = dest.write_safari_bookmarks(d, live, stamp)
+                if path not in res["written"]:
+                    res["written"].append(path)
+            except OSError as e:
+                res["failed"].extend((it, f"{dest.describe(d)}: {e}") for it in live)
+                live = []
+
+        for it in live:
             ledger.record(it.url, it.title, cat)
             if learn:
                 ledger.record_decision(it.url, cat)
-        res["routed"][cat] += len(items)
-        res["routed_items"].extend(items)
-        ledger.commit()  # commit per category: a crash later keeps this work
-
-    # read -> GoodLinks, one at a time; a failure affects only that item.
-    reads = groups.get("read", [])
-    if reads:
-        if not core.goodlinks_available():
-            res["failed"].extend((it, "GoodLinks.app not found") for it in reads)
-        else:
-            ok = []
-            for it in reads:
-                r = core.save_goodlinks(it.url, it.tags, throttle_ms)
-                if r is True:
-                    ok.append(it)
-                else:
-                    res["failed"].append((it, r))
-            done(ok, "read")
-
-    # note -> one append; all or nothing.
-    notes = groups.get("note", [])
-    if notes:
-        try:
-            append_note_inbox(note_path, notes, date)
-            res["written"].append(note_path)
-            done(notes, "note")
-        except OSError as e:
-            res["failed"].extend((it, f"note inbox: {e}") for it in notes)
-
-    # bookmark -> import file + vault inbox; routed only if both succeed.
-    bms = groups.get("bookmark", [])
-    if bms:
-        try:
-            html_path = write_bookmarks_html(tcfg["bookmarks_html_dir"], bms, stamp)
-            res["written"].append(html_path)
-            append_bookmark_inbox(bm_path, bms, date)
-            res["written"].append(bm_path)
-            done(bms, "bookmark")
-        except OSError as e:
-            res["failed"].extend((it, f"bookmarks: {e}") for it in bms)
-
-    # skip -> ledger only.
-    done(groups.get("skip", []), "skip")
+        res["routed"][cat] += len(live)
+        res["routed_items"].extend(live)
+        ledger.commit()  # per category: a crash later keeps this work
     return res
 
 
-def tabs_to_close(routed_items, tcfg):
+def closes_tabs(category: str, categories) -> bool:
+    """Per-category "close_tab". Defaults to true, except for skip: skipped
+    tabs are things like webmail and calendars, which you are probably
+    still using."""
+    return bool(categories.get(category, {}).get("close_tab", category != "skip"))
+
+
+def tabs_to_close(routed_items, categories, tcfg):
     """url_keys of routed tabs that should be closed, honouring config."""
     if not tcfg.get("close_tabs", True):
         return []
     keep = [d.lower() for d in tcfg.get("close_tabs_keep_domains", [])]
     out = []
     for it in routed_items:
-        if it.category not in CLOSE_AFTER:
+        if not closes_tabs(it.category, categories):
             continue
         host = core.host_of(it.url)
         if any(k in host for k in keep):

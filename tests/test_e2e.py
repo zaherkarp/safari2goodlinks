@@ -1,8 +1,8 @@
-"""End-to-end runs of bin/stg2gl and bin/stg2gl-triage with fake osascript/open.
+"""End-to-end runs of bin/tab-triage with fake osascript/open.
 
 These exercise the real command-line entry points: argument parsing,
 config loading, collect -> edit -> apply, the ledger across runs, and the
-refactored bin/stg2gl heredoc importing lib/stg2gl_core.py.
+the destinations each category sends to.
 """
 
 from __future__ import annotations
@@ -15,20 +15,20 @@ import unittest
 
 import helpers
 
-STG2GL = os.path.join(helpers.REPO, "bin", "stg2gl")
-TRIAGE = os.path.join(helpers.REPO, "bin", "stg2gl-triage")
+TRIAGE = os.path.join(helpers.REPO, "bin", "tab-triage")
 
 
 class Env:
     """A temp sandbox: fake binaries, fixture DBs, a fake vault, and a rules
     file pointing every path into the sandbox."""
 
-    def __init__(self, d, window_tabs, front_tabs=None, icloud=None, groups=None):
+    def __init__(self, d, window_tabs, icloud=None, groups=None):
         self.d = d
         self.bin = os.path.join(d, "bin")
-        self.open_log = helpers.install_fakes(self.bin, window_tabs, front_tabs)
+        self.open_log = helpers.install_fakes(self.bin, window_tabs)
         self.vault = os.path.join(d, "vault")
         os.makedirs(os.path.join(self.vault, "bookmarks"))
+        os.makedirs(os.path.join(self.vault, "media"))
         self.downloads = os.path.join(d, "Downloads")
         os.makedirs(self.downloads)
         self.triage = os.path.join(d, "triage", "triage.md")
@@ -39,23 +39,33 @@ class Env:
 
         with open(os.path.join(helpers.REPO, "config", "rules.json")) as f:
             cfg = json.load(f)
-        cfg["triage"].update({
+        cfg.update({
             "vault_path": self.vault,
             "triage_file": self.triage,
             "ledger": os.path.join(d, "ledger.db"),
-            "bookmarks_html_dir": self.downloads,
         })
-        cfg["triage"]["sources"]["tab_groups"]["db_path"] = tabs_db
-        cfg["triage"]["sources"]["icloud"]["db_path"] = cloud
+        for dest in cfg["categories"]["bookmark"]["send"]:
+            if dest["type"] == "safari_bookmarks":
+                dest["dir"] = self.downloads
+        cfg["sources"]["tab_groups"]["db_path"] = tabs_db
+        cfg["sources"]["icloud"]["db_path"] = cloud
         cfg["throttle_ms"] = 0
         self.rules = os.path.join(d, "rules.json")
-        with open(self.rules, "w") as f:
-            json.dump(cfg, f)
+        self.save_config(cfg)
         self.env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
 
-    def run(self, *args, cmd=TRIAGE):
-        pre = ["--rules", self.rules] if cmd == TRIAGE else ["--rules", self.rules]
-        return subprocess.run([cmd, *pre, *args], capture_output=True, text=True, env=self.env, cwd=self.d)
+    def config(self):
+        with open(self.rules) as f:
+            return json.load(f)
+
+    def save_config(self, cfg):
+        with open(self.rules, "w") as f:
+            json.dump(cfg, f)
+        self.categories = tuple(cfg.get("categories", ("read", "note", "bookmark", "skip")))
+
+    def run(self, *args):
+        return subprocess.run([TRIAGE, "--rules", self.rules, *args],
+                              capture_output=True, text=True, env=self.env, cwd=self.d)
 
     def read(self, *parts):
         with open(os.path.join(*parts)) as f:
@@ -183,83 +193,84 @@ class TriageE2E(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(e.vault, "Tab inbox.md")))
 
 
-class Stg2glRefactorE2E(unittest.TestCase):
-    """bin/stg2gl must behave as before now that its rules live in lib/."""
-
-    FRONT = [
-        {"title": "GitHub - x/y", "url": "https://github.com/x/y"},
-        {"title": "RFC 9110", "url": "https://www.rfc-editor.org/rfc/rfc9110"},
-        {"title": "about", "url": "about:blank"},
+class MediaE2E(unittest.TestCase):
+    MEDIA_TABS = [
+        (1, "Dune: Part Two (2024) - IMDb", "https://www.imdb.com/title/tt15239678/"),
+        (1, "Frieren: Beyond Journey's End (TV Series 2023- ) - IMDb", "https://www.imdb.com/title/tt22248376/"),
+        (1, "Berserk | Manga - MyAnimeList.net", "https://myanimelist.net/manga/2/Berserk"),
+        (1, "Hollow Knight on Steam", "https://store.steampowered.com/app/367520/Hollow_Knight/"),
     ]
 
-    def test_dry_run_and_json_output(self):
+    def test_media_tabs_reach_the_inbox_in_generator_format(self):
         with tempfile.TemporaryDirectory() as d:
-            e = Env(d, [], front_tabs=self.FRONT)
-            r = e.run("--mode", "active", "--dry-run", "--base-tag", "Inbox", cmd=STG2GL)
+            e = Env(d, self.MEDIA_TABS)
+            r = e.run("collect")
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("tags: tg/active inbox dev", r.stdout)
-            self.assertIn("tags: tg/active inbox rfc", r.stdout)
-            self.assertIn("Done. total=3 saved=2 skipped=1 failed=0 status=OK", r.stderr)
+            text = e.read(e.triage)
+            for section in ("## movie", "## show", "## manga", "## book", "## game"):
+                self.assertIn(section, text)
+            self.assertIn("movie      -> media/Tab media inbox.md (MOVIES)", text)
+            from triage import parse
+            _s, items, _w = parse(text, e.categories)
+            self.assertEqual({it.url.split("/")[2]: it.category for it in items if "imdb" not in it.url},
+                             {"myanimelist.net": "manga", "store.steampowered.com": "game"})
+            self.assertEqual(sorted(it.category for it in items if "imdb" in it.url), ["movie", "show"])
 
-            out = os.path.join(d, "out.json")
-            r = e.run("--mode", "active", "--output", "json", "--output-file", out, cmd=STG2GL)
+            r = e.run("apply")
             self.assertEqual(r.returncode, 0, r.stderr)
-            with open(out) as f:
-                data = json.load(f)
-            self.assertEqual([x["url"] for x in data], ["https://github.com/x/y", "https://www.rfc-editor.org/rfc/rfc9110"])
+            inbox = e.read(e.vault, "media", "Tab media inbox.md")
+            self.assertIn("## MOVIES\n- [Dune: Part Two (2024)](https://www.imdb.com/title/tt15239678/)\n", inbox)
+            self.assertIn("## SHOWS\n- [Frieren: Beyond Journey's End (2023)](https://www.imdb.com/title/tt22248376/)\n", inbox)
+            self.assertIn("## BOOKS\n\n### Manga\n- [Berserk](https://myanimelist.net/manga/2/Berserk)\n", inbox)
+            self.assertIn("## GAMES\n- [Hollow Knight](https://store.steampowered.com/app/367520/Hollow_Knight/)\n", inbox)
+            # Media tabs close like any other routed tab.
+            self.assertEqual(len(e.read(e.bin, "close.log").split()), 4)
 
-    def test_goodlinks_output_uses_open(self):
+    def test_bad_category_config_stops_with_a_clear_error(self):
         with tempfile.TemporaryDirectory() as d:
-            e = Env(d, [], front_tabs=self.FRONT)
-            r = e.run("--mode", "active", cmd=STG2GL)
+            e = Env(d, [])
+            cfg = e.config()
+            cfg["categories"]["movie"]["send"][0]["type"] = "letterboxd"
+            e.save_config(cfg)
+            r = e.run("collect")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('categories["movie"].send[0]: type must be one of', r.stderr)
+
+    def test_minimal_config_uses_default_categories(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Env(d, [(1, "Essay", "https://x.substack.com/p/e")])
+            e.save_config({"vault_path": e.vault, "triage_file": e.triage,
+                           "ledger": os.path.join(d, "ledger.db"),
+                           "category_rules": [{"category": "read", "domains": ["substack.com"]}]})
+            r = e.run("collect")
             self.assertEqual(r.returncode, 0, r.stderr)
-            log = e.read(e.open_log)
-            self.assertIn("-Ra GoodLinks", log)
-            self.assertEqual(log.count("goodlinks://x-callback-url/save"), 2)
+            self.assertIn("## read\n- [Essay](https://x.substack.com/p/e)", e.read(e.triage))
+            out = e.run("status").stdout
+            self.assertIn("read     -> GoodLinks", out)
+            self.assertIn("skip     -> nowhere (never shown again)  (tabs stay open)", out)
 
 
-class Stg2glHostileTitleE2E(unittest.TestCase):
-    """A page controls its own <title>; it must not change what gets saved.
-
-    export_tabs.applescript used to pipe titles through `echo` in a shell
-    where backslash escapes are expanded, so the two characters "\\n" in a
-    title split the record and added a URL of the page's choosing, and "\\c"
-    dropped every later tab. The script now returns text directly; these
-    tests check that bin/stg2gl keeps each title as one opaque value.
-    """
+class HostileTitleE2E(unittest.TestCase):
+    """Page titles are attacker-controlled. A title containing backslash
+    sequences or Unicode line separators must stay one opaque value: it may
+    not split its record and smuggle in a URL, or swallow later tabs."""
 
     HOSTILE = [
-        # literal backslash-n then a URL: must stay inside the title
-        {"title": r"Innocent\nhttps://evil.example/payload", "url": "https://real.example/a"},
-        # literal backslash-c: used to truncate the rest of the output
-        {"title": r"Stop here\c", "url": "https://real.example/b"},
-        # Unicode line separator: must not split (no splitlines())
-        {"title": "Line\u2028sep", "url": "https://real.example/c"},
+        (1, "Evil \\nhttps://evil.example/injected", "https://ok.example/a/1"),
+        (1, "Sep \u2028 https://evil.example/2 \u2029 x", "https://ok.example/a/2"),
+        (1, "Stop \\c here", "https://ok.example/a/3"),
     ]
 
     def test_titles_cannot_add_or_drop_tabs(self):
         with tempfile.TemporaryDirectory() as d:
-            e = Env(d, [], front_tabs=self.HOSTILE)
-            out = os.path.join(d, "out.json")
-            r = e.run("--mode", "active", "--output", "json", "--output-file", out, cmd=STG2GL)
+            e = Env(d, self.HOSTILE)
+            r = e.run("collect")
             self.assertEqual(r.returncode, 0, r.stderr)
-            with open(out) as f:
-                data = json.load(f)
-            # Exactly the three real URLs, nothing injected, nothing dropped.
-            self.assertEqual([x["url"] for x in data],
-                             ["https://real.example/a", "https://real.example/b", "https://real.example/c"])
-            self.assertEqual([x["title"] for x in data], [t["title"] for t in self.HOSTILE])
-            self.assertNotIn("evil.example", "\n".join(x["url"] for x in data))
-
-    def test_broken_pairing_is_refused(self):
-        with tempfile.TemporaryDirectory() as d:
-            e = Env(d, [], front_tabs=[])
-            # Overwrite the fake's output with three lines (an odd count).
-            with open(os.path.join(e.bin, "_data", "front.txt"), "w") as f:
-                f.write("title only\nhttps://real.example/a\nstray")
-            r = e.run("--mode", "active", "--dry-run", cmd=STG2GL)
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("not a multiple of 2", r.stderr)
+            from triage import parse
+            _s, items, _w = parse(e.read(e.triage), e.categories)
+            self.assertEqual(sorted(it.url for it in items),
+                             ["https://ok.example/a/1", "https://ok.example/a/2", "https://ok.example/a/3"])
+            self.assertNotIn("](https://evil", e.read(e.triage))
 
 
 if __name__ == "__main__":

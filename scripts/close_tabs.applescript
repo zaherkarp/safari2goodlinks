@@ -2,7 +2,7 @@
 -- Close every tab, in every Safari window, whose URL is in the argument list.
 --
 -- Arguments: one URL key per argument, as made by url_key() in
--- lib/stg2gl_core.py: the URL without its #fragment, with "(" and ")"
+-- lib/core.py: the URL without its #fragment, with "(" and ")"
 -- percent-encoded. This script builds the same key from each tab's URL,
 -- so a tab matches even if the page has since scrolled to a #heading.
 --
@@ -50,7 +50,7 @@ on run argv
 	return closedCount as text
 end run
 
--- Same normalisation as url_key() in lib/stg2gl_core.py.
+-- Same normalisation as url_key() in lib/core.py.
 on urlKey(u)
 	set AppleScript's text item delimiters to "#"
 	set base to text item 1 of u

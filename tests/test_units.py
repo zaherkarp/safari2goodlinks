@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import unittest
 from html.parser import HTMLParser
@@ -10,7 +11,8 @@ from html.parser import HTMLParser
 import helpers  # noqa: F401  (puts lib/ on sys.path)
 import collect
 import route
-import stg2gl_core as core
+import core
+import destinations
 from classify import Classifier
 from triage import Item, parse, render
 
@@ -103,11 +105,23 @@ class TriageFileTests(unittest.TestCase):
         self.assertEqual(parsed[0].category, "note")
         self.assertEqual(parsed[0].comment, "why this matters")
 
-    def test_unknown_section_is_warned_not_guessed(self):
-        text = "## later\n- [T](https://e.com/a)\n## read\n- [U](https://e.com/b)\n"
+    def test_unknown_section_is_kept_as_unsorted(self):
+        # e.g. a category renamed in config while lines were pending:
+        # keep the line (as unsorted) rather than lose the tab on apply.
+        text = "- [Z](https://e.com/z)\n## later\n- [T](https://e.com/a)\n## read\n- [U](https://e.com/b)\n"
         _s, parsed, warnings = parse(text)
-        self.assertEqual([p.url for p in parsed], ["https://e.com/b"])
+        self.assertEqual([(p.category, p.url) for p in parsed],
+                         [("unsorted", "https://e.com/z"), ("unsorted", "https://e.com/a"), ("read", "https://e.com/b")])
         self.assertEqual(len(warnings), 2)
+
+    def test_custom_categories_and_help_comment(self):
+        desc = {"read": "GoodLinks", "movie": "media/x.md (MOVIES)", "skip": "nowhere"}
+        text = render([Item("Dune", "https://imdb.com/title/tt1/", "movie")], "now", descriptions=desc)
+        self.assertIn("movie      -> media/x.md (MOVIES)", text)
+        self.assertLess(text.index("## unsorted"), text.index("## read"))
+        self.assertLess(text.index("## read"), text.index("## movie"))
+        _s, parsed, w = parse(text, tuple(desc))
+        self.assertEqual((parsed[0].category, w), ("movie", []))
 
 
 class CoreTests(unittest.TestCase):
@@ -116,11 +130,10 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(core.url_key("https://e.com/F_(b)"), core.url_key("https://e.com/F_%28b%29"))
         self.assertNotEqual(core.url_key("https://e.com/a?x=1"), core.url_key("https://e.com/a"))
 
-    def test_apply_rules_order_unchanged(self):
-        r = core.TagRules({"domain_tags": {"github.com": ["dev"]},
-                           "keyword_tags": [{"pattern": "rfc", "tags": ["rfc"]}]})
-        self.assertEqual(r.apply_rules("https://github.com/rfc", "x", "My Group", ["Inbox"]),
-                         ["tg/my-group", "inbox", "dev", "rfc"])
+    def test_content_tags(self):
+        r = core.TagRules({"domain_tags": {"github.com": ["Dev"]},
+                           "keyword_tags": [{"pattern": "rfc", "tags": ["rfc", "dev"]}]})
+        self.assertEqual(r.content_tags("https://github.com/rfc", "x"), ["dev", "rfc"])
 
 
 class _Links(HTMLParser):
@@ -144,7 +157,7 @@ class RouteTests(unittest.TestCase):
     def test_bookmarks_html_parses_and_escapes(self):
         items = [Item("A & <B>", 'https://e.com/?a=1&b="2"', "bookmark")]
         p = _Links()
-        p.feed(route.bookmarks_html(items, "From tabs X"))
+        p.feed(destinations.bookmarks_html(items, "From tabs X"))
         self.assertEqual(p.hrefs, ['https://e.com/?a=1&b="2"'])
         self.assertEqual(p.folders, ["From tabs X"])
 
@@ -153,31 +166,32 @@ class RouteTests(unittest.TestCase):
             note = os.path.join(d, "Tab inbox.md")
             with open(note, "w") as f:
                 f.write("# Tab inbox\n\nhand-written line\n")
-            route.append_note_inbox(note, [Item("T", "https://e.com/a", "note", ["window"], "because")], "2026-11-20")
+            destinations.write_list({"type": "list", "file": "Tab inbox.md"},
+                                    [Item("T", "https://e.com/a", "note", ["window"], "because")], d, "2026-11-20")
             text = _read(note)
             self.assertTrue(text.startswith("# Tab inbox\n\nhand-written line\n"))
             self.assertIn("## 2026-11-20\n\n- [T](https://e.com/a) `window` because\n", text)
 
             os.mkdir(os.path.join(d, "bookmarks"))
             bm = os.path.join(d, "bookmarks", "Bookmarks inbox.md")
-            route.append_bookmark_inbox(bm, [
-                Item("Shop", "https://rei.com/", "bookmark", ["device/iphone", "gear"]),
-                Item("Docs", "https://docs.x.org/", "bookmark", ["window"]),
-            ], "2026-11-20")
+            destinations.write_list(
+                {"type": "list", "file": "bookmarks/Bookmarks inbox.md", "group_by_tag": True, "tags": False},
+                [Item("Shop", "https://rei.com/", "bookmark", ["device/iphone", "gear"]),
+                 Item("Docs", "https://docs.x.org/", "bookmark", ["window"])], d, "2026-11-20")
             text = _read(bm)
-            self.assertIn("# Bookmarks inbox", text)
+            self.assertTrue(text.startswith("# Bookmarks inbox\n"))  # default header from file name
             self.assertIn("### gear\n- [Shop](https://rei.com/)\n", text)
             self.assertIn("### other\n- [Docs](https://docs.x.org/)\n", text)
 
     def test_missing_folder_is_an_error_not_a_new_tree(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(FileNotFoundError):
-                route.append_note_inbox(os.path.join(d, "nope", "x.md"), [Item("T", "https://e.com", "note")], "d")
+                destinations.write_list({"type": "list", "file": "nope/x.md"}, [Item("T", "https://e.com", "note")], d, "d")
 
     def test_html_never_overwrites(self):
         with tempfile.TemporaryDirectory() as d:
-            a = route.write_bookmarks_html(d, [Item("T", "https://e.com", "bookmark")], "s")
-            b = route.write_bookmarks_html(d, [Item("T", "https://e.com", "bookmark")], "s")
+            a = destinations.write_safari_bookmarks({"dir": d}, [Item("T", "https://e.com", "bookmark")], "s")
+            b = destinations.write_safari_bookmarks({"dir": d}, [Item("T", "https://e.com", "bookmark")], "s")
             self.assertNotEqual(a, b)
 
     def test_ledger(self):
@@ -189,6 +203,85 @@ class RouteTests(unittest.TestCase):
             self.assertTrue(led.seen("https://e.com/a#other"))
             self.assertEqual(led.counts(), {"note": 1})
             led.close()
+
+
+class MediaListTests(unittest.TestCase):
+    """The media inbox must be exactly what enrich_media.py reads."""
+
+    def test_clean_media_title(self):
+        c = destinations.clean_media_title
+        self.assertEqual(c("Dune: Part Two (2024) - IMDb", "https://www.imdb.com/title/tt1/"), "Dune: Part Two (2024)")
+        self.assertEqual(c("\u200eBerserk | Manga - MyAnimeList.net", "https://myanimelist.net/manga/2"), "Berserk")
+        # Rightmost separator first: the real title keeps its own " | ".
+        self.assertEqual(c("Foo | Bar - IMDb", "https://www.imdb.com/title/tt1/"), "Foo | Bar")
+        # A kind word alone is kept when no site name was stripped.
+        self.assertEqual(c("Akira - Manga", "https://example.com/x"), "Akira - Manga")
+        self.assertEqual(c("Blood Meridian by Cormac McCarthy | Goodreads", "https://www.goodreads.com/book/show/1"),
+                         "Blood Meridian by Cormac McCarthy")
+        self.assertEqual(c("Hollow Knight [Steam]", "https://store.steampowered.com/app/1"), "Hollow Knight (Steam)")
+        self.assertEqual(c("Save 50% on Hollow Knight on Steam", "https://store.steampowered.com/app/1"), "Hollow Knight")
+        self.assertEqual(c("Frieren: Beyond Journey's End (TV Series 2023\u2013 ) - IMDb", "https://www.imdb.com/title/tt2/"),
+                         "Frieren: Beyond Journey's End (2023)")
+        self.assertEqual(c("Chernobyl (TV Mini Series 2019) - IMDb", "https://www.imdb.com/title/tt3/"), "Chernobyl (2019)")
+        self.assertEqual(c("Some Clip (Video) - IMDb", "https://www.imdb.com/title/tt4/"), "Some Clip")
+        self.assertEqual(c("Plain - Title", "https://example.com/x"), "Plain - Title")  # no site name: kept
+        self.assertEqual(c("", "https://example.com/x"), "https://example.com/x")
+
+    def test_insert_creates_sections_and_respects_topics(self):
+        ins = destinations.insert_media_lines
+        t = ins("# Inbox\n\nprose\n", "MOVIES", None, ["- [A](u1)"])
+        self.assertEqual(t, "# Inbox\n\nprose\n\n## MOVIES\n- [A](u1)\n")
+        t = ins(t, "BOOKS", "Manga", ["- [M1](u2)"])
+        t = ins(t, "BOOKS", None, ["- [B1](u3)"])      # must go ABOVE ### Manga
+        t = ins(t, "BOOKS", "Manga", ["- [M2](u4)"])   # end of the Manga block
+        t = ins(t, "MOVIES", None, ["- [A2](u5)"])
+        self.assertEqual(t, "# Inbox\n\nprose\n\n## MOVIES\n- [A](u1)\n- [A2](u5)\n\n"
+                            "## BOOKS\n- [B1](u3)\n\n### Manga\n- [M1](u2)\n- [M2](u4)\n")
+
+    def test_section_match_is_case_insensitive(self):
+        t = destinations.insert_media_lines("## Movies\n- [A](u1)\n\n## SHOWS\n- [S](u2)\n", "MOVIES", None, ["- [B](u3)"])
+        self.assertEqual(t, "## Movies\n- [A](u1)\n- [B](u3)\n\n## SHOWS\n- [S](u2)\n")
+
+    def test_write_media_list_dedupes_and_matches_generator_format(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "media"))
+            dest = {"type": "media_list", "file": "media/inbox.md", "section": "BOOKS", "subsection": "Manga"}
+            items = [Item("Berserk [Deluxe] | Manga - MyAnimeList.net", "https://myanimelist.net/manga/2/Berserk",
+                          "manga", ["window"], "a comment")]
+            path = destinations.write_media_list(dest, items, d)
+            destinations.write_media_list(dest, items, d)  # second run: no duplicate
+            text = _read(path)
+            self.assertEqual(text.count("myanimelist.net/manga/2"), 1)
+            line = "- [Berserk (Deluxe)](https://myanimelist.net/manga/2/Berserk)"
+            self.assertIn("## BOOKS\n\n### Manga\n" + line + "\n", text)
+            # The exact patterns enrich_media.parse_input_file uses:
+            entry = re.sub(r"^[-*]\s+", "", line)
+            self.assertIsNotNone(re.match(r"^\[([^\]]+)\]\(([^)]+)\)$", entry))
+
+
+class CategoryConfigTests(unittest.TestCase):
+    def test_validation(self):
+        ok = {"read": {"send": [{"type": "goodlinks"}]}, "skip": {"send": []}}
+        destinations.validate_categories(ok)
+        bad = [
+            {},
+            {"Read": {"send": []}},
+            {"unsorted": {"send": []}},
+            {"x": {"send": [{"type": "email"}]}},
+            {"x": {"send": [{"type": "list"}]}},
+            {"x": {"send": [{"type": "media_list", "file": "m.md"}]}},
+            {"x": {"send": "goodlinks"}},
+        ]
+        for cats in bad:
+            with self.assertRaises(destinations.ConfigError, msg=cats):
+                destinations.validate_categories(cats)
+
+    def test_describe(self):
+        cat = {"send": [{"type": "safari_bookmarks"}, {"type": "list", "file": "b.md"}]}
+        self.assertEqual(destinations.describe_category(cat), "Safari import file + b.md")
+        self.assertEqual(destinations.describe_category({"send": []}), "nowhere (never shown again)")
+        self.assertEqual(destinations.describe({"type": "media_list", "file": "m.md", "section": "BOOKS",
+                                                "subsection": "Manga"}), "m.md (BOOKS / Manga)")
 
 
 class ReaderTests(unittest.TestCase):
@@ -237,30 +330,6 @@ class ReaderTests(unittest.TestCase):
     def test_missing_db_is_a_clear_error(self):
         with self.assertRaises(collect.CollectError):
             collect.from_icloud("/nonexistent/CloudTabs.db")
-
-
-class ParseFrontTabLines(unittest.TestCase):
-    """stg2gl_core.parse_front_tab_lines: two lines per tab, split on LF only."""
-
-    def test_pairs(self):
-        self.assertEqual(core.parse_front_tab_lines("A\nhttps://a\nB\nhttps://b\n"),
-                         [{"title": "A", "url": "https://a"}, {"title": "B", "url": "https://b"}])
-
-    def test_empty(self):
-        self.assertEqual(core.parse_front_tab_lines(""), [])
-        self.assertEqual(core.parse_front_tab_lines("\n"), [])
-
-    def test_empty_title_kept(self):
-        self.assertEqual(core.parse_front_tab_lines("\nhttps://a"), [{"title": "", "url": "https://a"}])
-
-    def test_backslash_sequences_and_unicode_separators_stay_in_the_title(self):
-        title = "x\\ny\\c\u2028z\u0085w"
-        self.assertEqual(core.parse_front_tab_lines(f"{title}\nhttps://a"),
-                         [{"title": title, "url": "https://a"}])
-
-    def test_odd_count_refused(self):
-        with self.assertRaises(ValueError):
-            core.parse_front_tab_lines("A\nhttps://a\nB")
 
 
 if __name__ == "__main__":

@@ -5,14 +5,13 @@ are developed), so the end-to-end tests put fake `osascript` and `open`
 executables first on PATH:
 
   fake osascript  prints canned output chosen by the script name it was
-                  given, so bin/stg2gl and bin/stg2gl-triage run unchanged.
+                  given, so bin/tab-triage runs unchanged.
   fake open       appends its arguments to a log file and exits 0, standing
                   in for both `open -Ra GoodLinks` and the goodlinks:// save.
 
 The fixture databases follow the schemas lib/collect.py expects. Those
-schemas are UNVERIFIED against a real Mac (see lib/collect.py); if Step 0
-of the plan shows a different layout, update both the reader and these
-fixtures.
+schemas are UNVERIFIED against a real Mac (see lib/collect.py); if the
+real schema differs, update both the reader and these fixtures.
 """
 
 from __future__ import annotations
@@ -34,22 +33,17 @@ def write_exe(path: str, body: str):
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def install_fakes(bin_dir: str, window_tabs, front_tabs=None, open_log=None):
-    """Create fake osascript/open in bin_dir.
+def install_fakes(bin_dir: str, window_tabs, open_log=None):
+    """Create fake osascript/open/launchctl in bin_dir.
 
     window_tabs: list of (window_index, title, url) for export_all_windows.
-    front_tabs:  list of {"title","url"} for export_tabs (bin/stg2gl),
-                 written as the script's two-lines-per-tab text.
     """
     os.makedirs(bin_dir, exist_ok=True)
     all_windows = "\n".join(f"{w}\n{t}\n{u}" for w, t, u in window_tabs)
-    front_text = "\n".join(f"{x['title']}\n{x['url']}" for x in (front_tabs or []))
     data_dir = os.path.join(bin_dir, "_data")
     os.makedirs(data_dir, exist_ok=True)
     with open(os.path.join(data_dir, "all_windows.txt"), "w") as f:
         f.write(all_windows)
-    with open(os.path.join(data_dir, "front.txt"), "w") as f:
-        f.write(front_text)
 
     # close_tabs: log each URL key on its own line, print how many.
     # -e (notify.py's display notification): log the title and message.
@@ -57,7 +51,6 @@ def install_fakes(bin_dir: str, window_tabs, front_tabs=None, open_log=None):
         #!/bin/sh
         case "$1" in
           *export_all_windows.applescript) cat "{data_dir}/all_windows.txt"; echo ;;
-          *export_tabs.applescript) cat "{data_dir}/front.txt"; echo ;;
           *select_tab_group.applescript) exit 0 ;;
           *close_tabs.applescript) shift; for k in "$@"; do echo "$k" >> "{bin_dir}/close.log"; done; echo $# ;;
           -e) shift 6; echo "$1 | $2" >> "{bin_dir}/notify.log" ;;
