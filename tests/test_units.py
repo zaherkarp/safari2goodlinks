@@ -117,7 +117,7 @@ class TriageFileTests(unittest.TestCase):
     def test_custom_categories_and_help_comment(self):
         desc = {"read": "GoodLinks", "movie": "media/x.md (MOVIES)", "skip": "nowhere"}
         text = render([Item("Dune", "https://imdb.com/title/tt1/", "movie")], "now", descriptions=desc)
-        self.assertIn("movie      -> media/x.md (MOVIES)", text)
+        self.assertRegex(text, r"movie\s+-> media/x\.md \(MOVIES\)")
         self.assertLess(text.index("## unsorted"), text.index("## read"))
         self.assertLess(text.index("## read"), text.index("## movie"))
         _s, parsed, w = parse(text, tuple(desc))
@@ -183,10 +183,13 @@ class RouteTests(unittest.TestCase):
             self.assertIn("### gear\n- [Shop](https://rei.com/)\n", text)
             self.assertIn("### other\n- [Docs](https://docs.x.org/)\n", text)
 
-    def test_missing_folder_is_an_error_not_a_new_tree(self):
+    def test_missing_folder_created_inside_vault_but_missing_vault_is_an_error(self):
         with tempfile.TemporaryDirectory() as d:
+            path = destinations.write_list({"type": "list", "file": "tabs/x.md"}, [Item("T", "https://e.com", "note")], d, "d")
+            self.assertTrue(os.path.isfile(path))
             with self.assertRaises(FileNotFoundError):
-                destinations.write_list({"type": "list", "file": "nope/x.md"}, [Item("T", "https://e.com", "note")], d, "d")
+                destinations.write_list({"type": "list", "file": "x.md"}, [Item("T", "https://e.com", "note")],
+                                        os.path.join(d, "no-such-vault"), "d")
 
     def test_html_never_overwrites(self):
         with tempfile.TemporaryDirectory() as d:

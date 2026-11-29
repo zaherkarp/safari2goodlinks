@@ -36,6 +36,12 @@ from dataclasses import dataclass, field
 
 from classify import DEFAULT_CATEGORIES, UNSORTED
 from core import md_escape_link_text, md_escape_url
+from groups import CHECK
+
+# Sections that are not categories. Lines in them are never sent anywhere;
+# apply keeps them in the file. "check" is the dead-letter section: tabs
+# whose Tab Group and URL disagree (see groups.py).
+HOLDING = (UNSORTED, CHECK)
 
 # Read-only section listing what the scheduled run already sent, so Z can
 # spot a bad "auto" rule. Its lines are not items (no leading "["), and it
@@ -69,11 +75,15 @@ def help_comment(descriptions) -> str:
     destinations.describe_category, so the file always says what the
     current config does.
     """
-    rows = [f"       {name:10} -> {where}" for name, where in descriptions.items()]
+    w = max([len(n) for n in descriptions] + [len(UNSORTED), len(CHECK)])
+    pad = " " * (7 + w + 4)
+    rows = [f"       {name:{w}} -> {where}" for name, where in descriptions.items()]
     return "\n".join(
         ["<!-- Move lines between sections to change where they go:"]
         + rows
-        + [f"       {UNSORTED:10} -> decide later (kept for next run)",
+        + [f"       {UNSORTED:{w}} -> decide later (kept for next run)",
+           f"       {CHECK:{w}} -> held: the tab's Tab Group and its URL disagree. The looks-like tag",
+           f"{pad}says what the URL suggests. Move each line to the right section.",
            "     Text after the tags is kept as a comment where the destination allows it.",
            "     Then run: bin/tab-triage apply -->"]
     )
@@ -111,7 +121,7 @@ def render(items, generated_at: str, state: str = "pending", sent=(), descriptio
     section, which is omitted when empty.
     """
     descriptions = descriptions or {c: c for c in DEFAULT_CATEGORIES}
-    sections = (UNSORTED,) + tuple(descriptions)
+    sections = HOLDING + tuple(descriptions)
     by_cat = {s: [] for s in sections}
     for it in items:
         by_cat.get(it.category, by_cat[UNSORTED]).append(it)
@@ -153,7 +163,7 @@ def parse_full(text: str, categories=DEFAULT_CATEGORIES):
     lines of the "sent automatically" section, kept so a later collect
     can carry them forward until apply clears them.
     """
-    sections = (UNSORTED,) + tuple(categories)
+    sections = HOLDING + tuple(categories)
     state = None
     items, warnings, sent = [], [], []
     current = None  # None = no section yet; "" = unknown section

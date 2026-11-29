@@ -47,10 +47,37 @@
     "game": {
       "send": [ { "type": "media_list", "file": "media/Tab media inbox.md", "section": "GAMES" } ]
     },
+    "group-notes": {
+      "send": [ { "type": "group_list" } ]
+    },
     "skip": {
       "send": [],
       "close_tab": false
     }
+  },
+
+  "group_map": {
+    "to read":             { "category": "read", "strict": true },
+    "to watch":            { "category": ["movie", "show", "read"], "strict": true },
+    "to manga":            { "category": "manga", "strict": true },
+    "games to try":        { "category": "game", "strict": true },
+
+    "keebs":               { "note": "keyboards/Keebs tabs.md" },
+    "kiddos":              { "note": "kiddos/Kiddos tabs.md" },
+    "cook":                { "note": "recipes/Cook tabs.md" },
+    "careering":           { "note": "Career/Careering tabs.md" },
+    "bags and containers": { "note": "gear/Bags and containers tabs.md" },
+    "claude":              { "note": "llm/Claude tabs.md" },
+    "obsidian":            { "note": "knowledge-mgmt/Obsidian tabs.md" },
+    "learning":            { "note": "education/Learning tabs.md" },
+    "home dashboard":      { "note": "projects-hardware/Home dashboard tabs.md" },
+    "dad site stuff":      { "note": "projects-software/Dad site stuff tabs.md" },
+    "exploring cli":       { "note": "projects-software/Exploring cli tabs.md" },
+    "harness":             { "note": "projects-software/Harness tabs.md" },
+    "design":              { "note": "tabs/Design tabs.md" },
+    "apps to try":         { "note": "tabs/Apps to try.md" },
+    "blog ideas":          { "note": "writing/Thalia persona.md" },
+    "gifts":               { "note": "people/gifts.md" }
   },
 
   "category_rules": [

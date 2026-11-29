@@ -22,10 +22,17 @@ from __future__ import annotations
 from classify import UNSORTED
 
 
-def learned_rules(conn, min_count: int = 3, min_share: float = 0.8):
-    """Return [(site, category, why)] from the decisions table."""
+def learned_rules(conn, min_count: int = 3, min_share: float = 0.8, exclude=("group-notes",)):
+    """Return [(site, category, why)] from the decisions table.
+
+    Decisions into `exclude` categories are ignored: "group-notes" depends
+    on which Tab Group a tab came from, not on its site, so "github.com ->
+    group-notes" would be a meaningless rule for a loose tab.
+    """
+    marks = ",".join("?" * len(exclude)) or "''"
     rows = conn.execute(
-        "SELECT site, final, COUNT(*) FROM decisions GROUP BY site, final"
+        f"SELECT site, final, COUNT(*) FROM decisions WHERE final NOT IN ({marks}) GROUP BY site, final",
+        tuple(exclude),
     ).fetchall()
     per_site = {}
     for site, final, n in rows:
@@ -49,7 +56,7 @@ def overridden_rules(conn, min_count: int = 2):
     return conn.execute(
         """
         SELECT why, guessed, final, COUNT(*) AS n FROM decisions
-        WHERE guessed <> final AND guessed <> ? AND why NOT LIKE 'learned:%'
+        WHERE guessed <> final AND guessed NOT IN (?, 'check') AND why NOT LIKE 'learned:%'
         GROUP BY why, guessed, final HAVING n >= ?
         ORDER BY n DESC
         """,
@@ -70,9 +77,9 @@ def sorting_health(conn, last_runs: int = 3):
     ).fetchall()
     total = sum(r[0] for r in runs)
     unsorted = sum(r[1] for r in runs)
-    guessed = conn.execute("SELECT COUNT(*) FROM decisions WHERE guessed <> ?", (UNSORTED,)).fetchone()[0]
+    guessed = conn.execute("SELECT COUNT(*) FROM decisions WHERE guessed NOT IN (?, 'check')", (UNSORTED,)).fetchone()[0]
     wrong = conn.execute(
-        "SELECT COUNT(*) FROM decisions WHERE guessed <> ? AND guessed <> final", (UNSORTED,)
+        "SELECT COUNT(*) FROM decisions WHERE guessed NOT IN (?, 'check') AND guessed <> final", (UNSORTED,)
     ).fetchone()[0]
     return {
         "runs": len(runs),
