@@ -318,6 +318,25 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual([(r["source"], r["url"]) for r in recs],
                              [("tg/research", "https://r.com/1"), ("tg/research", "https://r.com/2")])
 
+    def test_tabs_inside_wrapper_folder_belong_to_the_group(self):
+        # Real Safari nests some tabs in a "TopScopedBookmarkList" folder
+        # inside the group. They must be filed under the group, not under a
+        # group named after the folder. An empty wrapper must add nothing.
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "SafariTabs.db")
+            helpers.make_safaritabs_db(db, {
+                "Kiddos": [("direct", "https://k.com/direct")],
+                "Cook": [],
+            })
+            helpers.add_wrapper_folder(db, "Kiddos", [("w1", "https://k.com/w1"), ("w2", "https://k.com/w2")])
+            helpers.add_wrapper_folder(db, "Cook")
+            recs = collect.from_tab_groups_db(db, "tg/{group}")
+            self.assertEqual(sorted((r["source"], r["url"]) for r in recs), [
+                ("tg/kiddos", "https://k.com/direct"),
+                ("tg/kiddos", "https://k.com/w1"),
+                ("tg/kiddos", "https://k.com/w2"),
+            ])
+
     def test_schema_mismatch_is_a_clear_error(self):
         with tempfile.TemporaryDirectory() as d:
             db = os.path.join(d, "CloudTabs.db")

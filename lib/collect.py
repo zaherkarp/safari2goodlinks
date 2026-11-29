@@ -166,6 +166,10 @@ def require_columns(conn, table: str, needed: set, what: str):
 # Source 2: Tab Groups
 # ---------------------------------------------------------------------------
 
+# Title of the wrapper folder Safari nests inside each Tab Group.
+WRAPPER_FOLDER = "TopScopedBookmarkList"
+
+
 def from_tab_groups_db(db_path: str, group_tag_format: str, exclude_groups=()):
     """Every tab in every named Tab Group, read from SafariTabs.db.
 
@@ -176,6 +180,13 @@ def from_tab_groups_db(db_path: str, group_tag_format: str, exclude_groups=()):
 
     Groups with an empty title are skipped: those are the unnamed
     per-window groups, which the window collector already covers.
+
+    VERIFIED against a real SafariTabs.db (2026-11-29): a group's tabs are
+    usually direct children, but some sit one level down, inside a child
+    folder titled "TopScopedBookmarkList" (type 1, subtype 1). Every group
+    has one such folder, usually empty. Those tabs belong to the group
+    that contains the folder, so the join below climbs past it. Without
+    that, they were filed under a bogus group named "TopScopedBookmarkList".
     """
     excluded = {g.lower() for g in exclude_groups}
     with open_sqlite_copy(db_path) as conn:
@@ -195,7 +206,9 @@ def from_tab_groups_db(db_path: str, group_tag_format: str, exclude_groups=()):
             f"""
             SELECT g.title AS grp, t.title AS title, t.url AS url
             FROM bookmarks t
-            JOIN bookmarks g ON g.id = t.parent
+            JOIN bookmarks p ON p.id = t.parent
+            JOIN bookmarks g ON g.id = CASE WHEN p.title = '{WRAPPER_FOLDER}'
+                                            THEN p.parent ELSE p.id END
             WHERE {where}
             ORDER BY {order}
             """
