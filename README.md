@@ -62,6 +62,8 @@ Set `vault_path` in `config/rules.json` if your Obsidian vault is not at the def
 ./bin/tab-triage lint                # lines that look filed in the wrong section
 ./bin/tab-triage apply --dry-run     # see where everything will go (and lint again)
 ./bin/tab-triage apply
+./bin/tab-triage enrich              # media inbox -> notes for the media dashboard (needs network;
+                                     # needs the deterministic-media-metadata-generator repo, see "enrich" in the rules)
 ./bin/tab-triage status
 ```
 
