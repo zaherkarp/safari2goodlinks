@@ -100,6 +100,21 @@ def make_cloudtabs_db(path: str, devices):
     conn.close()
 
 
+def add_wrapper_folder(path: str, group_title: str, tabs=()):
+    """Add Safari's "TopScopedBookmarkList" folder inside an existing group,
+    holding `tabs` [(title, url), ...]. Real databases have one per group,
+    usually empty; some tabs live inside it instead of directly in the group."""
+    conn = sqlite3.connect(path)
+    gid = conn.execute("SELECT id FROM bookmarks WHERE title = ?", (group_title,)).fetchone()[0]
+    wid = conn.execute("SELECT MAX(id) + 1 FROM bookmarks").fetchone()[0]
+    conn.execute("INSERT INTO bookmarks (id, parent, type, title) VALUES (?, ?, 1, 'TopScopedBookmarkList')", (wid, gid))
+    for i, (title, url) in enumerate(tabs):
+        conn.execute("INSERT INTO bookmarks (parent, type, title, url, order_index) VALUES (?, 0, ?, ?, ?)",
+                     (wid, title, url, i))
+    conn.commit()
+    conn.close()
+
+
 def make_safaritabs_db(path: str, groups):
     """groups: {group_title: [(title, url), ...]}. An empty title makes an
     unnamed (per-window) group, which the reader should ignore. One hidden
