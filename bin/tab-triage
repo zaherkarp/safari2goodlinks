@@ -503,6 +503,21 @@ def _apply(args, tcfg, path):
     throttle = args.throttle if args.throttle is not None else int(tcfg.get("throttle_ms", 50))
     vault = os.path.expanduser(tcfg["vault_path"])
 
+    # --limit N: route at most N lines this run, in section order, and leave
+    # the rest in the file in their own sections for the next apply. Only
+    # categories that send somewhere count: skip (and any category with no
+    # destination) just records the tab, so it is never held back.
+    deferred = []
+    if args.limit is not None:
+        used_up = 0
+        for c in names:
+            if not cats[c].get("send"):
+                continue
+            keep = groups[c][:max(0, args.limit - used_up)]
+            deferred += groups[c][len(keep):]
+            used_up += len(keep)
+            groups[c] = keep
+
     if args.dry_run:
         width = max(len(c) for c in names)
         for c in names:
@@ -512,7 +527,8 @@ def _apply(args, tcfg, path):
                 print(f"[{c:{width}}] {where}  {it.url}{tags}")
         n_close = len(route.tabs_to_close([it for c in names for it in groups[c]], cats, tcfg))
         warn(f"Dry run: nothing written. Would close up to {n_close} tabs. "
-             f"unsorted={len(groups[UNSORTED])} check={len(groups[CHECK])} stay in the file.")
+             f"unsorted={len(groups[UNSORTED])} check={len(groups[CHECK])} stay in the file"
+             + (f", {len(deferred)} more wait for the next apply (--limit)." if deferred else "."))
         report_lint(lint_items(items, tcfg))
         return 0
 
@@ -538,8 +554,8 @@ def _apply(args, tcfg, path):
     # failures in their original section so `apply` can simply be re-run.
     # The "sent automatically" list is dropped: Z has now seen it.
     failed = res["failed"]
-    remaining = groups[UNSORTED] + groups[CHECK] + [it for it, _ in failed]
-    write_triage(path, remaining, "pending" if failed else "applied", tcfg, note=" (after apply)")
+    remaining = groups[UNSORTED] + groups[CHECK] + [it for it, _ in failed] + deferred
+    write_triage(path, remaining, "pending" if (failed or deferred) else "applied", tcfg, note=" (after apply)")
 
     warn("")
     warn("=== Apply Report ===")
@@ -551,6 +567,8 @@ def _apply(args, tcfg, path):
     if groups[CHECK]:
         warn(f"{'check:':{width}} {len(groups[CHECK])} still held (Tab Group and URL disagree)")
     warn(f"{'closed:':{width}} {closed} tabs")
+    if deferred:
+        warn(f"{'deferred:':{width}} {len(deferred)} left in the file; run apply again for the next batch")
     for p in res["written"]:
         warn(f"Wrote {p}")
     if any(p.endswith(".html") for p in res["written"]):
@@ -805,6 +823,8 @@ def main(argv=None):
     a = sub.add_parser("apply", help="route each section, close those tabs, learn from your moves")
     a.add_argument("--dry-run", action="store_true", help="print the routing; write nothing")
     a.add_argument("--force", action="store_true", help="apply a file already marked applied")
+    a.add_argument("--limit", type=int, metavar="N",
+                   help="route at most N lines now; the rest stay in the file for the next apply")
     a.add_argument("--throttle", type=int, help="ms between GoodLinks saves (default: throttle_ms)")
     a.set_defaults(func=cmd_apply)
 

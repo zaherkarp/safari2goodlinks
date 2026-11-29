@@ -173,6 +173,34 @@ class TriageE2E(unittest.TestCase):
             self.assertIn("rei.com", left)           # failed bookmark kept
             self.assertNotIn("stackoverflow", left)  # routed note removed
 
+    def test_apply_limit_routes_a_batch_and_keeps_the_rest(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Env(d, WINDOW_TABS)
+            self.assertEqual(e.run("collect").returncode, 0)
+            # WINDOW_TABS has three routable lines: an essay, a Stack Overflow
+            # page and REI. Apply them one at a time.
+            r = e.run("apply", "--limit", "1")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertRegex(r.stderr, r"deferred:\s+2 left in the file")
+            self.assertIn("state=pending", e.read(e.triage))
+            self.assertEqual(len(e.read(e.bin, "close.log").split()), 1)
+
+            r = e.run("apply", "--limit", "1")
+            self.assertRegex(r.stderr, r"deferred:\s+1 left in the file")
+
+            r = e.run("apply")                       # no limit: the last one
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("deferred:", r.stderr)
+            self.assertIn("state=applied", e.read(e.triage))
+            self.assertEqual(len(e.read(e.bin, "close.log").split()), 3)
+
+    def test_apply_limit_dry_run_reports_what_waits(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Env(d, WINDOW_TABS)
+            self.assertEqual(e.run("collect").returncode, 0)
+            r = e.run("apply", "--dry-run", "--limit", "1")
+            self.assertIn("2 more wait for the next apply", r.stderr)
+
     def test_missing_source_is_a_warning_not_a_failure(self):
         with tempfile.TemporaryDirectory() as d:
             e = Env(d, WINDOW_TABS)
