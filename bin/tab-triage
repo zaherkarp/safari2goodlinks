@@ -143,8 +143,10 @@ def load_config(rules_path: str):
                     tcfg["sources"][sk].update(sv)
                 else:
                     tcfg["sources"][sk] = sv
-        elif k == "learn" and isinstance(v, dict):
-            tcfg["learn"].update(v)
+        elif k in ("learn", "enrich") and isinstance(v, dict):
+            # One level deep, so setting only enrich.repo keeps the other
+            # defaults instead of wiping them.
+            tcfg[k].update(v)
         elif k == "categories":
             tcfg[k] = v  # replaced as a whole: the order is the section order
         else:

@@ -390,5 +390,21 @@ class EnrichCommand(unittest.TestCase):
             self.assertIn("enrich_media.py not found", str(cm.exception))
 
 
+    def test_partial_enrich_config_keeps_the_other_defaults(self):
+        # Setting only enrich.repo must not wipe enrich.inbox / out_items.
+        import json
+        from importlib.machinery import SourceFileLoader
+        root = os.path.join(os.path.dirname(__file__), "..")
+        tt = SourceFileLoader("tab_triage_cli", os.path.join(root, "bin", "tab-triage")).load_module()
+        with tempfile.TemporaryDirectory() as d:
+            rules = os.path.join(d, "rules.json")
+            with open(rules, "w") as f:
+                json.dump({"enrich": {"repo": "/somewhere"}}, f)
+            cfg = tt.load_config(rules)
+        self.assertEqual(cfg["enrich"]["repo"], "/somewhere")
+        self.assertEqual(cfg["enrich"]["inbox"], "media/Tab media inbox.md")
+        self.assertEqual(cfg["enrich"]["out_items"], "media/items")
+
+
 if __name__ == "__main__":
     unittest.main()
