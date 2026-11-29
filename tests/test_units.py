@@ -354,5 +354,41 @@ class ReaderTests(unittest.TestCase):
             collect.from_icloud("/nonexistent/CloudTabs.db")
 
 
+class EnrichCommand(unittest.TestCase):
+    CFG = {"vault_path": "/v", "enrich": {"repo": "/r", "inbox": "media/Tab media inbox.md",
+                                          "out_items": "media/items"}}
+
+    def test_argv_points_the_enricher_at_the_inbox_and_the_dashboard_folder(self):
+        import enrich
+        argv = enrich.enrich_argv(self.CFG)
+        self.assertEqual(argv[:6], ["uv", "run", "--project", "/r", "python", "/r/enrich_media.py"])
+        self.assertEqual(argv[argv.index("--input") + 1], "/v/media/Tab media inbox.md")
+        self.assertEqual(argv[argv.index("--out-items") + 1], "media/items")
+        self.assertNotIn("--dry-run", argv)
+
+    def test_flags_are_passed_through(self):
+        import enrich
+        argv = enrich.enrich_argv(self.CFG, dry_run=True, no_enrich=True)
+        self.assertIn("--dry-run", argv)
+        self.assertIn("--no-enrich", argv)
+
+    def test_missing_inbox_is_a_clear_error_and_runs_nothing(self):
+        import enrich
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "enrich_media.py"), "w").close()
+            cfg = {"vault_path": d, "enrich": {**self.CFG["enrich"], "repo": d}}
+            with self.assertRaises(enrich.EnrichError) as cm:
+                enrich.run_enrich(cfg)
+            self.assertIn("does not exist", str(cm.exception))
+
+    def test_missing_enricher_is_a_clear_error(self):
+        import enrich
+        with tempfile.TemporaryDirectory() as d:
+            cfg = {"vault_path": d, "enrich": {**self.CFG["enrich"], "repo": d}}
+            with self.assertRaises(enrich.EnrichError) as cm:
+                enrich.run_enrich(cfg)
+            self.assertIn("enrich_media.py not found", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
