@@ -11,6 +11,8 @@
             marked "auto" straight away, close them, and notify you.
   status    Categories, triage file, ledger, learned rules, and whether
             page labels would help.
+  lint      List triage-file lines that look filed in the wrong section
+            (also shown by `apply --dry-run`).
   forget    Drop what was learned about one site.
   schedule  install | remove | run-now | show the launchd job for `auto`.
 
@@ -39,13 +41,15 @@ sys.path.insert(0, os.path.join(REPO_DIR, "lib"))
 import collect  # noqa: E402
 import core  # noqa: E402
 import destinations  # noqa: E402
+import groups  # noqa: E402
 import hints  # noqa: E402
 import learn  # noqa: E402
 import route  # noqa: E402
 import schedule  # noqa: E402
-from classify import UNSORTED, Classifier  # noqa: E402
+from classify import UNSORTED, Classifier, Guess  # noqa: E402
+from groups import CHECK, GROUP_NOTES, LOOKS_LIKE, GroupMap  # noqa: E402
 from notify import notify  # noqa: E402
-from triage import Item, parse_full, render, sent_line  # noqa: E402
+from triage import HOLDING, Item, parse_full, render, sent_line  # noqa: E402
 
 SAFARI_DIR = "~/Library/Containers/com.apple.Safari/Data/Library/Safari"
 
@@ -103,6 +107,8 @@ DEFAULTS = {
     },
     "categories": DEFAULT_CATEGORIES,
     "category_rules": [],
+    # Tab Group name -> {"category": ..., "strict": ...} or {"note": "path.md"}.
+    "group_map": {},
 }
 
 
@@ -134,12 +140,23 @@ def load_config(rules_path: str):
             tcfg[k] = v  # replaced as a whole: the order is the section order
         else:
             tcfg[k] = v
+    cats = tcfg["categories"]
+    # Group notes need a category to sit in. Added before "skip" if the
+    # config maps any group to a note but does not define it.
+    if any(isinstance(e, dict) and e.get("note") for e in tcfg["group_map"].values()) and GROUP_NOTES not in cats:
+        skip = cats.pop("skip", None)
+        cats[GROUP_NOTES] = {"send": [{"type": "group_list"}]}
+        if skip is not None:
+            cats["skip"] = skip
     # "skip" always exists, so skip rules and the skip section always work.
-    tcfg["categories"].setdefault("skip", {"send": [], "close_tab": False})
+    cats.setdefault("skip", {"send": [], "close_tab": False})
     try:
-        destinations.validate_categories(tcfg["categories"])
+        destinations.validate_categories(cats)
     except destinations.ConfigError as e:
         raise SystemExit(f"Error in {rules_path}: {e}")
+    problems = groups.validate(tcfg["group_map"], cats)
+    if problems:
+        raise SystemExit(f"Error in {rules_path}: " + "; ".join(problems))
     if tcfg["page_hints"] not in ("off", "unsorted", "all"):
         warn(f'Warning: page_hints must be "off", "unsorted" or "all"; got {tcfg["page_hints"]!r}. Using "off".')
         tcfg["page_hints"] = "off"
@@ -155,7 +172,11 @@ def category_names(tcfg):
 
 
 def all_sections(tcfg):
-    return (UNSORTED,) + category_names(tcfg)
+    return HOLDING + category_names(tcfg)
+
+
+def group_map(tcfg):
+    return GroupMap(tcfg.get("group_map", {}), tcfg.get("group_tag_format", "tg/{group}"))
 
 
 def descriptions(tcfg):
@@ -323,8 +344,8 @@ def _collect(args, tcfg, path, auto):
         for w in warnings:
             warn(f"Warning: {w}")
         if state == "applied":
-            # After apply only unsorted lines remain; bring them back.
-            existing = [it for it in old_items if it.category == UNSORTED]
+            # After apply only held lines (unsorted, check) remain; keep them.
+            existing = [it for it in old_items if it.category in HOLDING]
         else:
             # Pending (or hand-made): keep every line where Z put it, and
             # the record of what was already sent automatically.
@@ -343,9 +364,18 @@ def _collect(args, tcfg, path, auto):
         new, stats = new_items_from(records, existing, rules, ledger, args.include_seen)
         guesses = {id(it): classifier.classify(it.url, it.title, it.tags) for it in new}
         labeled = add_page_labels(new, guesses, classifier, tcfg)  # 0 when page_hints is off
+        unsorted_n = sum(1 for it in new if guesses[id(it)].category == UNSORTED)
+
+        # The tab's Tab Group, if mapped, decides; mismatches go to check.
+        gmap = group_map(tcfg)
+        for it in new:
+            d = gmap.decide(it.tags, guesses[id(it)])
+            if d:
+                guesses[id(it)] = Guess(d.category, d.why, d.auto)
+                if d.looks_like:
+                    it.tags.append(LOOKS_LIKE + d.looks_like)
         for it in new:
             it.category = guesses[id(it)].category
-        unsorted_n = sum(1 for it in new if it.category == UNSORTED)
 
         # 3. Option 2: in `auto`, rules marked "auto" send immediately.
         auto_on = auto and tcfg.get("auto_route", True)
@@ -401,6 +431,12 @@ def _collect(args, tcfg, path, auto):
     warn(f"Already in file:     {stats['already_in_file']}")
     warn(f"Duplicates merged:   {stats['duplicates']}")
     warn(f"New tabs:            {len(new)}  (no rule matched: {unsorted_n})")
+    if per_cat.get(CHECK):
+        warn(f"Held in check:       {per_cat[CHECK]}  (Tab Group and URL disagree; see the check section)")
+    if gmap.unmapped:
+        warn(f"Groups with no group_map entry (guessed by URL): {', '.join(sorted(gmap.unmapped))}")
+    if counts.get("tab-groups") not in (None, "error") and gmap.unmatched_entries():
+        warn(f"group_map entries that matched no tab this run: {', '.join(gmap.unmatched_entries())}")
     if tcfg["page_hints"] != "off":
         warn(f"Page labels added:   {labeled}")
     if auto:
@@ -465,7 +501,8 @@ def _apply(args, tcfg, path):
                 print(f"[{c:{width}}] {where}  {it.url}{tags}")
         n_close = len(route.tabs_to_close([it for c in names for it in groups[c]], cats, tcfg))
         warn(f"Dry run: nothing written. Would close up to {n_close} tabs. "
-             f"unsorted={len(groups[UNSORTED])} stays in the file.")
+             f"unsorted={len(groups[UNSORTED])} check={len(groups[CHECK])} stay in the file.")
+        report_lint(lint_items(items, tcfg))
         return 0
 
     # Pre-flight every destination BEFORE writing anything, so a missing
@@ -490,7 +527,7 @@ def _apply(args, tcfg, path):
     # failures in their original section so `apply` can simply be re-run.
     # The "sent automatically" list is dropped: Z has now seen it.
     failed = res["failed"]
-    remaining = groups[UNSORTED] + [it for it, _ in failed]
+    remaining = groups[UNSORTED] + groups[CHECK] + [it for it, _ in failed]
     write_triage(path, remaining, "pending" if failed else "applied", tcfg, note=" (after apply)")
 
     warn("")
@@ -500,6 +537,8 @@ def _apply(args, tcfg, path):
         if groups[c] or res["routed"][c]:
             warn(f"{c + ':':{width}} {res['routed'][c]} routed")
     warn(f"{'unsorted:':{width}} {len(groups[UNSORTED])} kept for next time")
+    if groups[CHECK]:
+        warn(f"{'check:':{width}} {len(groups[CHECK])} still held (Tab Group and URL disagree)")
     warn(f"{'closed:':{width}} {closed} tabs")
     for p in res["written"]:
         warn(f"Wrote {p}")
@@ -514,9 +553,86 @@ def _apply(args, tcfg, path):
     total = sum(len(groups[c]) for c in names)
     status = "PARTIAL_FAILURE" if failed else "OK"
     warn("")
-    warn(f"Done. total={total} saved={sum(res['routed'].values())} skipped={len(groups[UNSORTED])} "
+    warn(f"Done. total={total} saved={sum(res['routed'].values())} skipped={len(groups[UNSORTED]) + len(groups[CHECK])} "
          f"failed={len(failed)} status={status}")
     return 2 if failed else 0
+
+
+# ---------------------------------------------------------------------------
+# lint: catch lines filed in the wrong section
+# ---------------------------------------------------------------------------
+
+def lint_items(items, tcfg):
+    """Findings for lines that look misfiled. Returns [(item, message)].
+
+    Checks, for lines in a category section (unsorted and check are
+    already held and skipped):
+      - a hand-written or learned rule says a different category;
+      - a strict Tab Group mapping says a different category;
+      - a group-notes line whose Tab Group has no note in group_map;
+      - the same page filed twice.
+    These are warnings: moving a line against a rule on purpose is fine.
+    """
+    ledger_path = os.path.expanduser(tcfg["ledger"])
+    learned = []
+    if os.path.exists(ledger_path) and tcfg["learn"].get("enabled", True):
+        ledger = route.Ledger(ledger_path)
+        try:
+            lc = tcfg["learn"]
+            learned = learn.learned_rules(ledger.conn, lc["min_count"], lc["min_share"])
+        finally:
+            ledger.close()
+    classifier = Classifier(tcfg, category_names(tcfg), learned)
+    gmap = group_map(tcfg)
+    findings, seen = [], {}
+    for it in items:
+        if it.category in HOLDING:
+            continue
+        key = core.url_key(it.url)
+        if key in seen:
+            findings.append((it, f"also filed under {seen[key]}"))
+        seen.setdefault(key, it.category)
+        if it.category == GROUP_NOTES:
+            if not gmap.note_for(it.tags):
+                findings.append((it, "group-notes, but its Tab Group has no note in group_map: it will fail"))
+            continue
+        tags = [t for t in it.tags if not t.startswith(LOOKS_LIKE)]
+        g = classifier.classify(it.url, it.title, tags)
+        d = gmap.decide(tags, g)
+        if d and d.category not in (it.category, CHECK, GROUP_NOTES):
+            findings.append((it, f"filed as {it.category}; {d.why}"))
+        elif g.category not in (UNSORTED, it.category) and not g.why.startswith("site root") \
+                and not (d and d.category == it.category):
+            findings.append((it, f"filed as {it.category}, but a rule says {g.category} ({g.why})"))
+    return findings
+
+
+def report_lint(findings):
+    if not findings:
+        return
+    warn("")
+    warn(f"--- Possible mistakes ({len(findings)}); move the line if the rule is right ---")
+    for it, msg in findings:
+        warn(f"  [{it.category}] {it.title[:60]}")
+        warn(f"      {it.url}")
+        warn(f"      {msg}")
+
+
+def cmd_lint(args):
+    tcfg = load_config(args.rules)
+    path = os.path.expanduser(args.file or tcfg["triage_file"])
+    if not os.path.exists(path):
+        warn(f"No triage file at {path}.")
+        return 0
+    _state, items, warnings, _sent = read_triage(path, tcfg)
+    for w in warnings:
+        warn(f"Warning: {w}")
+    findings = lint_items(items, tcfg)
+    held = sum(1 for it in items if it.category == CHECK)
+    report_lint(findings)
+    warn("")
+    warn(f"Lint: {len(findings)} possible mistake(s), {held} line(s) held in check.")
+    return 1 if findings else 0
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +642,10 @@ def _apply(args, tcfg, path):
 def cmd_status(args):
     tcfg = load_config(args.rules)
     path = os.path.expanduser(args.file or tcfg["triage_file"])
+    gm = tcfg.get("group_map", {})
+    if gm:
+        n_notes = sum(1 for e in gm.values() if e.get("note"))
+        print(f"Tab Group map: {len(gm)} groups ({n_notes} to their own note, {len(gm) - n_notes} to a category)")
     print("Categories:")
     width = max(len(c) for c in category_names(tcfg))
     for name, where in descriptions(tcfg).items():
@@ -668,6 +788,9 @@ def main(argv=None):
 
     s = sub.add_parser("status", help="triage file, ledger, learned rules, schedule")
     s.set_defaults(func=cmd_status)
+
+    ln = sub.add_parser("lint", help="list triage-file lines that look filed in the wrong section")
+    ln.set_defaults(func=cmd_lint)
 
     fg = sub.add_parser("forget", help="drop what was learned about one site")
     fg.add_argument("site", help="e.g. seriouseats.com")

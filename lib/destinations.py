@@ -26,10 +26,15 @@ Destination types:
                     "subsection", "header".
   safari_bookmarks  Write a Netscape bookmarks HTML file to import into
                     Safari. Options: "dir" (default ~/Downloads).
+  group_list        Like "list", but each tab goes to the note its Tab Group
+                    maps to in "group_map" (see groups.py). Used by the
+                    "group-notes" category. Options: "tags" (default false),
+                    "comments" (default true).
 
 An empty "send" list (like "skip") records the tab in the ledger and does
 nothing else. Relative "file" paths are inside vault_path; "~/..." and
-absolute paths are used as-is.
+absolute paths are used as-is. A missing folder inside an existing vault
+is created; a missing vault is an error (vault_path is probably wrong).
 
 Writers only add lines. They never rewrite or reorder what is already in
 a note, so hand edits are safe.
@@ -44,11 +49,11 @@ from datetime import datetime, timezone
 
 import core
 
-TYPES = ("goodlinks", "list", "media_list", "safari_bookmarks")
+TYPES = ("goodlinks", "list", "media_list", "safari_bookmarks", "group_list")
 
 # Tags that say where a tab came from rather than what it is about. They are
 # kept on GoodLinks saves but ignored when picking a topic heading.
-SOURCE_TAG_PREFIXES = ("tg/", "device/", "page:", "read:")
+SOURCE_TAG_PREFIXES = ("tg/", "device/", "page:", "read:", "looks-like:")
 SOURCE_TAGS = {"window"}
 
 
@@ -65,7 +70,7 @@ def topic_tags(tags):
 # ---------------------------------------------------------------------------
 
 CATEGORY_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-RESERVED = {"unsorted"}
+RESERVED = {"unsorted", "check"}
 
 
 def validate_categories(categories: dict):
@@ -81,7 +86,7 @@ def validate_categories(categories: dict):
         if not CATEGORY_NAME_RE.match(name):
             raise ConfigError(f"{where}: names must be lowercase letters, digits and dashes")
         if name in RESERVED:
-            raise ConfigError(f'{where}: "{name}" is reserved for tabs no rule placed')
+            raise ConfigError(f'{where}: "{name}" is a reserved section name')
         if not isinstance(cat, dict) or not isinstance(cat.get("send", []), list):
             raise ConfigError(f'{where}: expected {{"send": [ ... ]}}')
         for i, d in enumerate(cat.get("send", [])):
@@ -104,6 +109,8 @@ def describe(dest: dict) -> str:
         return "Safari import file"
     if t == "list":
         return dest["file"]
+    if t == "group_list":
+        return "the note for its Tab Group (group_map)"
     where = dest["section"] + (f" / {dest['subsection']}" if dest.get("subsection") else "")
     return f"{dest['file']} ({where})"
 
@@ -120,6 +127,8 @@ def resolve_path(path: str, vault: str) -> str:
 
 def needs_vault(dest: dict) -> bool:
     """True if the destination writes inside vault_path."""
+    if dest["type"] == "group_list":
+        return True
     return dest["type"] in ("list", "media_list") and not os.path.isabs(os.path.expanduser(dest["file"]))
 
 
@@ -127,13 +136,23 @@ def needs_vault(dest: dict) -> bool:
 # list: dated block appended to a note
 # ---------------------------------------------------------------------------
 
-def _require_parent(path: str):
-    """Refuse to create missing folders: a missing folder almost always
-    means vault_path or "file" is wrong, and writing a stray tree somewhere
-    is worse than failing."""
+def _require_parent(path: str, vault: str):
+    """Make sure the note's folder exists.
+
+    A missing folder INSIDE an existing vault is created (e.g. a new tabs/
+    folder for group notes). Anything else missing is an error: if the
+    vault itself is missing, vault_path is wrong, and writing a stray tree
+    somewhere is worse than failing.
+    """
     parent = os.path.dirname(path)
-    if parent and not os.path.isdir(parent):
-        raise FileNotFoundError(f"folder does not exist: {parent} (check vault_path and the destination's file)")
+    if not parent or os.path.isdir(parent):
+        return
+    vault = os.path.realpath(os.path.expanduser(vault))
+    inside = os.path.realpath(parent).startswith(vault + os.sep)
+    if inside and os.path.isdir(vault):
+        os.makedirs(parent, exist_ok=True)
+        return
+    raise FileNotFoundError(f"folder does not exist: {parent} (check vault_path and the destination's file)")
 
 
 def _default_header(path: str) -> str:
@@ -143,7 +162,7 @@ def _default_header(path: str) -> str:
 def write_list(dest: dict, items, vault: str, date: str) -> str:
     """Append "## <date>" and one line per item. Returns the file path."""
     path = resolve_path(dest["file"], vault)
-    _require_parent(path)
+    _require_parent(path, vault)
     keep_tags = dest.get("tags", True)
     keep_comments = dest.get("comments", True)
 
@@ -317,7 +336,7 @@ def insert_media_lines(text: str, section: str, subsection, new_lines):
 def write_media_list(dest: dict, items, vault: str) -> str:
     """Add items to a media inbox file. Skips URLs already in the file."""
     path = resolve_path(dest["file"], vault)
-    _require_parent(path)
+    _require_parent(path, vault)
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             text = f.read()

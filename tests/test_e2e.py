@@ -161,8 +161,10 @@ class TriageE2E(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             e = Env(d, WINDOW_TABS)
             self.assertEqual(e.run("collect").returncode, 0)
-            # Break the bookmark destination: remove the vault's bookmarks/ folder.
+            # Break the bookmark destination: a FILE where its folder should be.
             os.rmdir(os.path.join(e.vault, "bookmarks"))
+            with open(os.path.join(e.vault, "bookmarks"), "w") as f:
+                f.write("not a folder")
             r = e.run("apply")
             self.assertEqual(r.returncode, 2)
             self.assertIn("status=PARTIAL_FAILURE", r.stderr)
@@ -209,7 +211,7 @@ class MediaE2E(unittest.TestCase):
             text = e.read(e.triage)
             for section in ("## movie", "## show", "## manga", "## book", "## game"):
                 self.assertIn(section, text)
-            self.assertIn("movie      -> media/Tab media inbox.md (MOVIES)", text)
+            self.assertRegex(text, r"movie\s+-> media/Tab media inbox\.md \(MOVIES\)")
             from triage import parse
             _s, items, _w = parse(text, e.categories)
             self.assertEqual({it.url.split("/")[2]: it.category for it in items if "imdb" not in it.url},

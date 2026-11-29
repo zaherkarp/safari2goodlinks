@@ -10,8 +10,10 @@ Categories are yours to define. The starting config has:
 | `note` | `Tab inbox.md` in the Obsidian vault |
 | `bookmark` | A bookmarks file to import into Safari, plus `bookmarks/Bookmarks inbox.md` |
 | `movie`, `show`, `manga`, `book`, `game` | `media/Tab media inbox.md`, in the format [deterministic-media-metadata-generator](https://github.com/zaherkarp/deterministic-media-metadata-generator) reads |
+| `group-notes` | One vault note per Tab Group (e.g. keebs -> `keyboards/Keebs tabs.md`) |
 | `skip` | Nowhere. Remembered so it stops coming back |
 | `unsorted` | Stays in the triage file until you decide |
+| `check` | Held: the tab's Tab Group and its URL disagree |
 
 It runs on macOS with the system Python 3 and needs no other dependencies. It does not use AI. Nothing goes over the network unless you turn on page labels.
 
@@ -20,6 +22,7 @@ It runs on macOS with the system Python 3 and needs no other dependencies. It do
 - [Setup](#setup)
 - [The loop](#the-loop)
 - [Categories and destinations](#categories-and-destinations)
+- [Tab Groups decide](#tab-groups-decide)
 - [Rules: how tabs are guessed](#rules-how-tabs-are-guessed)
 - [Running on a schedule](#running-on-a-schedule)
 - [Learning from your corrections](#learning-from-your-corrections)
@@ -56,12 +59,13 @@ Set `vault_path` in `config/rules.json` if your Obsidian vault is not at the def
 ./bin/tab-triage collect --dry-run   # see each guess and the rule behind it
 ./bin/tab-triage collect             # write ~/Documents/tab-triage/triage.md
 # open triage.md, move lines between the ## sections, save
-./bin/tab-triage apply --dry-run     # see where everything will go
+./bin/tab-triage lint                # lines that look filed in the wrong section
+./bin/tab-triage apply --dry-run     # see where everything will go (and lint again)
 ./bin/tab-triage apply
 ./bin/tab-triage status
 ```
 
-The triage file has one `## section` per category, with `unsorted` first. A comment at the top says where each section goes. Editing it:
+The triage file has one `## section` per category, after two holding sections: `unsorted` and `check`. A comment at the top says where each section goes. Editing it:
 
 - Moving a line to another section changes where it goes.
 - Text after a line's tags is kept as a comment. `list` destinations, such as the note inbox, write it next to the link.
@@ -95,16 +99,17 @@ Destination types:
 | `list` | Appends a dated `## YYYY-MM-DD` block of links to a note | `file` (required), `header`, `group_by_tag`, `tags`, `comments` |
 | `media_list` | Adds `- [Title](url)` lines under `## SECTION` (and `### Subsection`) | `file`, `section` (both required), `subsection`, `header` |
 | `safari_bookmarks` | Writes a bookmarks HTML file. Import it with Safari's File > Import From > Bookmarks HTML File | `dir` (default `~/Downloads`) |
+| `group_list` | Like `list`, but each tab goes to the note its Tab Group maps to (see [Tab Groups decide](#tab-groups-decide)) | `tags` (default `false`), `comments` |
 
 Notes on destinations:
 
 - Relative `file` paths are inside `vault_path`. Paths starting with `~/` or `/` are used as they are.
 - Writers only add lines. They never rewrite what is already in a note.
-- A missing folder is an error rather than something the tool creates, because it usually means `vault_path` is wrong.
+- A missing folder inside the vault is created. A missing vault is an error, because it usually means `vault_path` is wrong.
 - A category with several destinations counts a tab as sent only if all of them succeed.
 - `"close_tab": false` keeps a category's tabs open. `skip` defaults to this, since skipped tabs are things like webmail.
 - `skip` always exists, even if the config leaves it out.
-- `unsorted` is reserved.
+- `unsorted` and `check` are reserved.
 
 To add a category, add an entry here and at least one rule for it (next section). `status` lists every category and where it goes. A mistake in this section stops `collect` with a message naming the problem.
 
@@ -135,6 +140,51 @@ To match that format:
 
 When you are ready, run the generator on `media/Tab media inbox.md`, then delete the lines it made notes for.
 
+## Tab Groups decide
+
+Most tabs already sit in a Tab Group that says what they are. `group_map` in `config/rules.json` uses that:
+
+```json
+"group_map": {
+  "to read":  { "category": "read", "strict": true },
+  "to watch": { "category": ["movie", "show", "read"], "strict": true },
+  "keebs":    { "note": "keyboards/Keebs tabs.md" }
+}
+```
+
+Each entry works one of two ways:
+
+- **`category`** names one category, or a list of allowed ones. Every tab in the group goes there. With a list, the URL rules choose which: an IMDb page in "to watch" becomes a movie, a YouTube video becomes read.
+- **`note`** saves every tab in the group to that one note, through the `group-notes` category. Each run adds a dated block, so saving a group twice only adds the new links.
+
+Matching is forgiving. Group names match case-insensitively, with spaces and dashes treated the same. A name can also match the start of a longer group name, so "bags and containers" matches "bags and containers for travel".
+
+Tabs from groups with no entry, and tabs not in any group, are guessed from their URL as usual. Each `collect` lists unmapped groups, and mappings that matched no tab, so typos show up.
+
+Once a group's tabs are saved, delete the group in Safari (right-click, then Delete Tab Group). The tool can't delete Tab Groups, because that would mean writing to Safari's own files.
+
+### The check section (dead letters)
+
+`"strict": true` stops misfiled tabs from going through silently. A tab goes to `## check` instead of its group's category when:
+
+- a rule says something else, such as a YouTube video in "to manga" or a shop page in "to read";
+- the group allows several categories and no rule could choose between them.
+
+Note groups don't need `strict`: a project note takes anything. A login or search page in a note group still goes to check, because it is probably junk.
+
+Each check line carries a tag such as `looks-like:read`, which says what the URL suggests. Move the line to the right section. Lines you leave in check stay there on every run until you move them, and they are never sent anywhere. The tag is removed before a tab is sent anywhere.
+
+### Lint
+
+`tab-triage lint` checks the triage file for lines that look filed in the wrong section. `apply --dry-run` runs the same checks. A line is flagged when:
+
+- a rule disagrees with its section;
+- its strict group disagrees with its section;
+- it is under `group-notes`, but its group has no note (it would fail);
+- the same page is filed twice.
+
+These are warnings. Overriding a rule on purpose is fine. `lint` exits 1 when it finds something.
+
 ## Rules: how tabs are guessed
 
 Rules live in the `category_rules` list:
@@ -164,6 +214,8 @@ Rules are evaluated in this order:
 3. Every other hand-written rule, in file order. The first match wins. An `unsorted` rule above a broad rule carves out an exception to it.
 4. Learned rules.
 5. Anything still unmatched goes to `unsorted`.
+
+If the tab is in a mapped Tab Group, the group then decides, using the guess as described in [Tab Groups decide](#tab-groups-decide).
 
 The starting rules cover the main media sites:
 
@@ -216,7 +268,7 @@ Mark a rule `auto` only if you would never move its tabs. The starting config ma
 
 ## Learning from your corrections
 
-Each time `apply` sends a tab, the tool records the site, its guess, and where you put the tab. A site becomes a learned rule once you have put at least 3 of its tabs in the same section and that is at least 80% of your choices for the site. This works for every category, media ones included.
+Each time `apply` sends a tab, the tool records the site, its guess, and where you put the tab. A site becomes a learned rule once you have put at least 3 of its tabs in the same section and that is at least 80% of your choices for the site. This works for every category, media ones included, except `group-notes`, which depends on the tab's group rather than its site.
 
 - Learned rules only change the guess you review. They never send tabs automatically.
 - Hand-written rules come first. If you keep overriding one, `status` lists it under "Rules you keep overriding".
@@ -295,6 +347,7 @@ Every key in `config/rules.json` is optional. A file with only `category_rules` 
 | `sources` | windows on; Tab Groups via `db`; iCloud Tabs on. `exclude` (group names) and `exclude_devices` filter sources. This Mac is always excluded from iCloud Tabs |
 | `skip_url_prefixes`, `skip_url_regex` | Dropped before triage: non-web schemes and localhost |
 | `domain_tags`, `keyword_tags` | Topic tags added to lines (e.g. github -> `dev`) |
+| `group_map` | `{}`. Tab Group name -> category or note (see [Tab Groups decide](#tab-groups-decide)) |
 
 ## Privacy
 
@@ -321,6 +374,7 @@ lib/core.py                           URLs, tags, markdown escaping, GoodLinks s
 lib/collect.py                        windows, Tab Groups and iCloud Tabs readers; closing tabs
 lib/classify.py                       rules -> guessed category
 lib/destinations.py                   destination types and config checks
+lib/groups.py                         Tab Group mapping and the check section
 lib/route.py                          sending a batch; the ledger
 lib/triage.py                         triage file render and parse
 lib/learn.py                          learned rules and sorting statistics

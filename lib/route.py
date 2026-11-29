@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import core
 import destinations as dest
 from core import site_of, url_key
+from groups import LOOKS_LIKE, GroupMap
 
 
 # ---------------------------------------------------------------------------
@@ -167,12 +168,16 @@ def route_batch(groups, categories, tcfg, throttle_ms: int, ledger, now, learn: 
     vault = tcfg["vault_path"]
     res = {"routed": {c: 0 for c in categories}, "routed_items": [], "failed": [], "written": []}
     gl_ok = None  # checked lazily, once
+    gmap = GroupMap(tcfg.get("group_map", {}), tcfg.get("group_tag_format", "tg/{group}"))
 
     for cat, items in groups.items():
         if cat not in categories or not items:
             continue
         sends = categories[cat].get("send", [])
         live = list(items)
+        for it in live:
+            # "looks-like:" only explains a check line; it is not a real tag.
+            it.tags = [t for t in it.tags if not t.startswith(LOOKS_LIKE)]
 
         for d in (d for d in sends if d["type"] == "goodlinks"):
             if gl_ok is None:
@@ -190,7 +195,12 @@ def route_batch(groups, categories, tcfg, throttle_ms: int, ledger, now, learn: 
                     res["failed"].append((it, f"GoodLinks: {r}"))
             live = kept
 
-        for d in (d for d in sends if d["type"] != "goodlinks"):
+        for d in (d for d in sends if d["type"] == "group_list"):
+            if not live:
+                break
+            live = _write_group_notes(d, live, gmap, vault, date, res)
+
+        for d in (d for d in sends if d["type"] not in ("goodlinks", "group_list")):
             if not live:
                 break
             try:
@@ -214,6 +224,30 @@ def route_batch(groups, categories, tcfg, throttle_ms: int, ledger, now, learn: 
         res["routed_items"].extend(live)
         ledger.commit()  # per category: a crash later keeps this work
     return res
+
+
+def _write_group_notes(d, items, gmap, vault, date, res):
+    """group_list: one dated block per group note. Returns the items that
+    were written; the rest are added to res["failed"] and stay in the file."""
+    by_note, kept = {}, []
+    for it in items:
+        hit = gmap.note_for(it.tags)
+        if not hit:
+            res["failed"].append((it, "group-notes: this tab's Tab Group has no note in group_map"))
+            continue
+        by_note.setdefault(hit, []).append(it)
+    for (name, note), its in by_note.items():
+        stem = os.path.splitext(os.path.basename(note))[0]
+        spec = {"type": "list", "file": note, "tags": d.get("tags", False), "comments": d.get("comments", True),
+                "header": f"# {stem}\n\nLinks saved from the Safari Tab Group \"{name}\" by tab-triage.\n"}
+        try:
+            path = dest.write_list(spec, its, vault, date)
+            if path not in res["written"]:
+                res["written"].append(path)
+            kept.extend(its)
+        except OSError as e:
+            res["failed"].extend((it, f"{note}: {e}") for it in its)
+    return kept
 
 
 def closes_tabs(category: str, categories) -> bool:
