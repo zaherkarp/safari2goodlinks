@@ -1,4 +1,4 @@
-"""Page labels: read what a page says about itself (option 4).
+"""Page labels: read what a page says about itself.
 
 Off by default (triage.page_hints = "off"). When on, collect downloads
 each selected tab's page and looks for the labels sites put in their own
@@ -11,8 +11,9 @@ HTML for search engines and link previews:
 
 The result is a list of soft labels added to the tab's line as tags:
 
-    page:recipe  page:article  page:product  page:video  page:software
-    page:event   page:book     page:course   page:qa     page:pdf
+    page:recipe  page:article  page:product  page:video   page:software
+    page:event   page:book     page:course   page:qa      page:pdf
+    page:movie   page:show     page:game     page:comic   page:podcast
     page:feed    read:12min
 
 Labels never move a tab by themselves. They show up in the triage file
@@ -50,7 +51,11 @@ SCHEMA_LABELS = {
     "techarticle": "article", "scholarlyarticle": "article", "report": "article",
     "analysisnewsarticle": "article", "opinionnewsarticle": "article",
     "product": "product", "productgroup": "product", "offer": "product",
-    "videoobject": "video", "movie": "video", "tvepisode": "video",
+    "videoobject": "video",
+    "movie": "movie",
+    "tvseries": "show", "tvseason": "show", "tvepisode": "show",
+    "videogame": "game", "videogameseries": "game",
+    "comicseries": "comic", "comicissue": "comic", "comicstory": "comic",
     "softwaresourcecode": "software", "softwareapplication": "software",
     "event": "event",
     "book": "book",
@@ -58,7 +63,9 @@ SCHEMA_LABELS = {
     "faqpage": "qa", "qapage": "qa", "howto": "qa",
     "podcastepisode": "podcast", "podcastseries": "podcast",
 }
-OG_LABELS = {"article": "article", "product": "product", "book": "book",
+# Full og:type values first, then the part before the dot.
+OG_LABELS = {"video.movie": "movie", "video.tv_show": "show", "video.episode": "show",
+             "article": "article", "product": "product", "book": "book",
              "video": "video", "music": "audio"}
 
 
@@ -151,9 +158,10 @@ def labels_from_html(html: str):
             if t in SCHEMA_LABELS:
                 labels.add(SCHEMA_LABELS[t])
     if p.og_type:
-        base = p.og_type.split(".", 1)[0]  # "video.movie" -> "video"
-        if base in OG_LABELS:
-            labels.add(OG_LABELS[base])
+        base = p.og_type.split(".", 1)[0]  # "video.other" -> "video"
+        label = OG_LABELS.get(p.og_type) or OG_LABELS.get(base)
+        if label:
+            labels.add(label)
     if p.has_feed:
         labels.add("feed")
     tags = sorted("page:" + x for x in labels)

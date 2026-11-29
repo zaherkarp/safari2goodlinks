@@ -1,13 +1,15 @@
-"""Guess a triage category for each tab: read, note, bookmark, or skip.
+"""Guess a category for each tab.
 
-The guess is a starting point. Tabs land in the triage file under their
-guessed section and Z moves lines he disagrees with. Anything no rule
-matches goes to "unsorted", so a wrong guess is never silent.
+Categories are whatever "categories" in rules.json defines (read, note,
+bookmark, movie, manga, skip, ...). The guess is a starting point: tabs
+land in the triage file under their guessed section and Z moves lines he
+disagrees with. Anything no rule matches goes to "unsorted", so a wrong
+guess is never silent.
 
-Rules come from "category_rules" in the "triage" section of rules.json:
+Rules come from "category_rules" in rules.json:
 
     {
-      "category": "read" | "note" | "bookmark" | "skip" | "unsorted",
+      "category": any configured category, or "unsorted",
       "domains":     ["substack.com", ...],   # optional, hostname substring
       "url_regex":   "...",                   # optional, case-insensitive
       "title_regex": "...",                   # optional, case-insensitive
@@ -18,9 +20,9 @@ Rules come from "category_rules" in the "triage" section of rules.json:
 
 A rule matches when ALL the conditions it lists match. A rule with a
 "page" condition can only match when page labels were fetched for that
-tab (triage.page_hints), so labels stay soft unless Z writes such a rule.
+tab (page_hints), so labels stay soft unless Z writes such a rule.
 
-"auto": true means `stg2gl-triage auto` (the scheduled run) sends tabs
+"auto": true means `tab-triage auto` (the scheduled run) sends tabs
 matched by this rule straight to their destination without waiting for
 review. Only hand-written rules can be auto; learned rules never are.
 
@@ -28,7 +30,8 @@ Evaluation order:
   1. "skip" rules, in file order. A login page on a bare domain should be
      skipped, not bookmarked.
   2. Place-or-thing: a site root (https://example.com/) is a bookmark.
-     Turn off with "bookmark_bare_domains": false.
+     Turn off with "bookmark_bare_domains": false. Only applies when a
+     "bookmark" category exists.
   3. All other hand-written rules, in file order. First match wins.
   4. Learned rules (learn.py): sites Z has sorted the same way several
      times. They come after hand-written rules so config always wins.
@@ -42,10 +45,10 @@ import sys
 import urllib.parse
 from dataclasses import dataclass
 
-from stg2gl_core import host_of, site_of
+from core import host_of, site_of
 
-CATEGORIES = ("read", "note", "bookmark", "skip")
 UNSORTED = "unsorted"
+DEFAULT_CATEGORIES = ("read", "note", "bookmark", "skip")
 PAGE_PREFIX = "page:"  # tag prefix for page labels, e.g. "page:recipe"
 
 
@@ -57,11 +60,14 @@ class Guess:
 
 
 class Classifier:
-    def __init__(self, triage_cfg: dict, learned=(), warn=None):
-        """learned: iterable of (site, category, why) from learn.learned_rules()."""
+    def __init__(self, triage_cfg: dict, categories=DEFAULT_CATEGORIES, learned=(), warn=None):
+        """categories: the configured category names.
+        learned: iterable of (site, category, why) from learn.learned_rules();
+        entries for categories that no longer exist are ignored."""
         self._warn = warn or (lambda msg: print(msg, file=sys.stderr))
-        self.bare_domain_is_bookmark = triage_cfg.get("bookmark_bare_domains", True)
-        self.learned = list(learned)
+        self.categories = tuple(categories)
+        self.bare_domain_is_bookmark = triage_cfg.get("bookmark_bare_domains", True) and "bookmark" in self.categories
+        self.learned = [r for r in learned if r[1] in self.categories]
 
         # Compile once; a broken rule is reported and dropped, the rest run.
         self.skip_rules = []
@@ -77,8 +83,10 @@ class Classifier:
         # "unsorted" is allowed in rules so a broad rule can have exceptions:
         # put {"domains": ["docs.google.com"], "category": "unsorted"} above
         # {"domains": ["docs."], "category": "bookmark"} to force review.
-        if cat not in CATEGORIES + (UNSORTED,):
-            self._warn(f"Warning: category_rules[{i}] has category {cat!r}; expected one of {CATEGORIES + (UNSORTED,)}. Skipping rule.")
+        valid = self.categories + (UNSORTED,)
+        if cat not in valid:
+            self._warn(f"Warning: category_rules[{i}] has category {cat!r}, which is not in \"categories\" "
+                       f"({', '.join(valid)}). Skipping rule.")
             return None
         rule = {
             "category": cat,

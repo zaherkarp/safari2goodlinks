@@ -1,19 +1,116 @@
 {
+  "vault_path": "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/Wintermute",
+  "triage_file": "~/Documents/tab-triage/triage.md",
+  "ledger": "~/.tab-triage/ledger.db",
   "throttle_ms": 50,
   "group_tag_format": "tg/{group}",
-  "active_mode_group_name": "active",
+  "bookmark_bare_domains": true,
+
+  "auto_route": true,
+  "close_tabs": true,
+  "close_tabs_keep_domains": [],
+  "learn": { "enabled": true, "min_count": 3, "min_share": 0.8 },
+  "page_hints": "off",
+  "page_hints_max": 150,
+
+  "sources": {
+    "windows": true,
+    "tab_groups": { "method": "db", "names": [], "exclude": [] },
+    "icloud": { "enabled": true, "exclude_devices": [] }
+  },
+
+  "categories": {
+    "read": {
+      "send": [ { "type": "goodlinks" } ]
+    },
+    "note": {
+      "send": [ { "type": "list", "file": "Tab inbox.md",
+                  "header": "# Tab inbox\n\nTabs sorted as notes by tab-triage. Turn each into a note or fold it into one, then delete the line.\n" } ]
+    },
+    "bookmark": {
+      "send": [ { "type": "safari_bookmarks", "dir": "~/Downloads" },
+                { "type": "list", "file": "bookmarks/Bookmarks inbox.md", "group_by_tag": true, "tags": false,
+                  "header": "# Bookmarks inbox\n\nPlaces, not things, sorted by tab-triage. The same links are in the Safari import file. Move each into its list note or delete it.\n" } ]
+    },
+    "movie": {
+      "send": [ { "type": "media_list", "file": "media/Tab media inbox.md", "section": "MOVIES" } ]
+    },
+    "show": {
+      "send": [ { "type": "media_list", "file": "media/Tab media inbox.md", "section": "SHOWS" } ]
+    },
+    "manga": {
+      "send": [ { "type": "media_list", "file": "media/Tab media inbox.md", "section": "BOOKS", "subsection": "Manga" } ]
+    },
+    "book": {
+      "send": [ { "type": "media_list", "file": "media/Tab media inbox.md", "section": "BOOKS" } ]
+    },
+    "game": {
+      "send": [ { "type": "media_list", "file": "media/Tab media inbox.md", "section": "GAMES" } ]
+    },
+    "skip": {
+      "send": [],
+      "close_tab": false
+    }
+  },
+
+  "category_rules": [
+    { "category": "skip", "why": "login, account or checkout page", "auto": true,
+      "url_regex": "/(login|log-in|signin|sign-in|signup|logout|checkout|cart|account|oauth)(/|\\?|$)" },
+    { "category": "skip", "why": "search results", "auto": true,
+      "url_regex": "(google\\.[a-z.]+/search|bing\\.com/search|duckduckgo\\.com/\\?q=|kagi\\.com/search)" },
+    { "category": "skip", "why": "web app, not content", "auto": true,
+      "domains": ["mail.google.com", "calendar.google.com", "icloud.com", "web.whatsapp.com"] },
+
+    { "category": "unsorted", "why": "Google Docs file: decide by hand",
+      "domains": ["docs.google.com", "drive.google.com"] },
+
+    { "category": "show", "why": "IMDb TV series page",
+      "domains": ["imdb.com"], "url_regex": "/title/tt\\d+", "title_regex": "TV (Mini[ -])?Series|TV Episode" },
+    { "category": "movie", "why": "IMDb title page",
+      "url_regex": "imdb\\.com/title/tt\\d+" },
+    { "category": "movie", "why": "film page",
+      "url_regex": "(letterboxd\\.com/film/|themoviedb\\.org/movie/|trakt\\.tv/movies/)" },
+    { "category": "show", "why": "TV or anime series page",
+      "url_regex": "(themoviedb\\.org/tv/|trakt\\.tv/shows/|myanimelist\\.net/anime/|anilist\\.co/anime/)" },
+    { "category": "manga", "why": "manga page",
+      "url_regex": "(myanimelist\\.net/manga/|anilist\\.co/manga/|mangadex\\.org/title/|mangaupdates\\.com/series)" },
+    { "category": "book", "why": "book page",
+      "url_regex": "(goodreads\\.com/book/show/|openlibrary\\.org/works/|thestorygraph\\.com/books/)" },
+    { "category": "game", "why": "game page",
+      "url_regex": "(store\\.steampowered\\.com/app/|backloggd\\.com/games/|igdb\\.com/games/|howlongtobeat\\.com/game/)" },
+
+    { "category": "note", "why": "Q&A answer: keep the fact", "auto": true,
+      "domains": ["stackoverflow.com", "stackexchange.com", "superuser.com", "serverfault.com", "askubuntu.com"] },
+    { "category": "note", "why": "encyclopedia entry",
+      "domains": ["wikipedia.org"] },
+    { "category": "note", "why": "recipe",
+      "title_regex": "\\brecipes?\\b" },
+
+    { "category": "bookmark", "why": "shop (place, not thing)", "auto": true,
+      "domains": ["rei.com", "etsy.com", "jetpens.com", "countycomm.com", "humangear.com", "mightyedc.com"] },
+    { "category": "bookmark", "why": "documentation site",
+      "domains": ["docs.", "readthedocs.io", "developer.apple.com", "developer.mozilla.org"] },
+
+    { "category": "read", "why": "paper", "auto": true,
+      "domains": ["arxiv.org", "ssrn.com", "biorxiv.org"] },
+    { "category": "read", "why": "newsletter or blog platform",
+      "domains": ["substack.com", "medium.com", "ghost.io", "beehiiv.com"] },
+    { "category": "read", "why": "video to watch",
+      "url_regex": "(youtube\\.com/watch|youtu\\.be/|vimeo\\.com/\\d+)" },
+    { "category": "read", "why": "article-style path",
+      "url_regex": "/(blog|posts?|articles?|essays?|p|news|story)/[^/?#]+" },
+    { "category": "read", "why": "dated path",
+      "url_regex": "/20\\d\\d/\\d\\d/" },
+
+    { "category": "movie", "why": "page says it is a film", "page": ["movie"] },
+    { "category": "show", "why": "page says it is a TV series", "page": ["show"] },
+    { "category": "game", "why": "page says it is a game", "page": ["game"] },
+    { "category": "book", "why": "page says it is a book", "page": ["book"] }
+  ],
 
   "skip_url_prefixes": [
-    "about:",
-    "file:",
-    "safari-extension:",
-    "chrome-extension:",
-    "javascript:",
-    "data:",
-    "mailto:",
-    "tel:",
-    "sms:",
-    "facetime:"
+    "about:", "file:", "safari-extension:", "chrome-extension:", "javascript:",
+    "data:", "mailto:", "tel:", "sms:", "facetime:"
   ],
   "skip_url_regex": [
     "^(https?://)?localhost[:/]"
@@ -24,71 +121,14 @@
     "bitbucket": ["dev"],
     "docs.google.com": ["docs"],
     "stackoverflow.com": ["dev"],
+    "arxiv.org": ["papers"],
     "cms.gov": ["cms"],
     "ncqa.org": ["ncqa"]
   },
-
   "keyword_tags": [
     { "pattern": "\\brfc\\b", "fields": ["title", "url"], "tags": ["rfc"] },
     { "pattern": "\\bchangelog\\b|\\brelease\\b", "fields": ["title"], "tags": ["release-notes"] },
-    { "pattern": "\\bapi\\b|\\bsdk\\b|\\bdocs\\b|\\bdocumentation\\b", "fields": ["title"], "tags": ["docs"] }
-  ],
-
-  "triage": {
-    "vault_path": "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/Wintermute",
-    "note_inbox": "Tab inbox.md",
-    "bookmark_inbox": "bookmarks/Bookmarks inbox.md",
-    "triage_file": "~/Documents/stg2gl/triage.md",
-    "ledger": "~/.stg2gl/ledger.db",
-    "bookmarks_html_dir": "~/Downloads",
-    "bookmark_bare_domains": true,
-
-    "auto_route": true,
-    "close_tabs": true,
-    "close_tabs_keep_domains": [],
-    "learn": { "enabled": true, "min_count": 3, "min_share": 0.8 },
-    "page_hints": "off",
-    "page_hints_max": 150,
-
-    "sources": {
-      "windows": true,
-      "tab_groups": { "method": "db", "names": [], "exclude": [] },
-      "icloud": { "enabled": true, "exclude_devices": [] }
-    },
-
-    "category_rules": [
-      { "category": "skip", "why": "login, account or checkout page", "auto": true,
-        "url_regex": "/(login|log-in|signin|sign-in|signup|logout|checkout|cart|account|oauth)(/|\\?|$)" },
-      { "category": "skip", "why": "search results", "auto": true,
-        "url_regex": "(google\\.[a-z.]+/search|bing\\.com/search|duckduckgo\\.com/\\?q=|kagi\\.com/search)" },
-      { "category": "skip", "why": "web app, not content", "auto": true,
-        "domains": ["mail.google.com", "calendar.google.com", "icloud.com", "web.whatsapp.com"] },
-
-      { "category": "unsorted", "why": "Google Docs file: decide by hand",
-        "domains": ["docs.google.com", "drive.google.com"] },
-
-      { "category": "note", "why": "Q&A answer: keep the fact", "auto": true,
-        "domains": ["stackoverflow.com", "stackexchange.com", "superuser.com", "serverfault.com", "askubuntu.com"] },
-      { "category": "note", "why": "encyclopedia entry",
-        "domains": ["wikipedia.org"] },
-      { "category": "note", "why": "recipe",
-        "title_regex": "\\brecipes?\\b" },
-
-      { "category": "bookmark", "why": "shop (place, not thing)", "auto": true,
-        "domains": ["rei.com", "etsy.com", "jetpens.com", "countycomm.com", "humangear.com", "mightyedc.com"] },
-      { "category": "bookmark", "why": "documentation site",
-        "domains": ["docs.", "readthedocs.io", "developer.apple.com", "developer.mozilla.org"] },
-
-      { "category": "read", "why": "paper", "auto": true,
-        "domains": ["arxiv.org", "ssrn.com", "biorxiv.org"] },
-      { "category": "read", "why": "newsletter or blog platform",
-        "domains": ["substack.com", "medium.com", "ghost.io", "beehiiv.com"] },
-      { "category": "read", "why": "video to watch",
-        "url_regex": "(youtube\\.com/watch|youtu\\.be/|vimeo\\.com/\\d+)" },
-      { "category": "read", "why": "article-style path",
-        "url_regex": "/(blog|posts?|articles?|essays?|p|news|story)/[^/?#]+" },
-      { "category": "read", "why": "dated path",
-        "url_regex": "/20\\d\\d/\\d\\d/" }
-    ]
-  }
+    { "pattern": "\\bapi\\b|\\bsdk\\b|\\bdocs\\b|\\bdocumentation\\b", "fields": ["title"], "tags": ["docs"] },
+    { "pattern": "\\btutorial\\b|\\bhow.to\\b|\\bguide\\b", "fields": ["title"], "tags": ["tutorial"] }
+  ]
 }

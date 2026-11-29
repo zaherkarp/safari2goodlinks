@@ -1,4 +1,4 @@
-"""Tab collectors for stg2gl-triage.
+"""Tab collectors for tab-triage.
 
 Each collector returns a list of records:
 
@@ -31,7 +31,7 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 
-from stg2gl_core import norm_tag
+from core import norm_tag
 
 
 class CollectError(Exception):
@@ -46,7 +46,7 @@ def run_osascript(script_path: str, args=(), timeout: int = 60) -> str:
     """Run an AppleScript file and return its stdout.
 
     subprocess's own timeout replaces the sleep/kill watcher used in
-    bin/stg2gl (macOS has no `timeout` command, but Python has one).
+    earlier shell versions (macOS has no `timeout` command, but Python has one).
     """
     if not shutil.which("osascript"):
         raise CollectError("osascript not found (this source only works on macOS)")
@@ -116,7 +116,7 @@ def open_sqlite_copy(db_path: str):
     db_path = os.path.expanduser(db_path)
     if not os.path.exists(db_path):
         raise CollectError(f"not found: {db_path}")
-    tmp = tempfile.mkdtemp(prefix="stg2gl-")
+    tmp = tempfile.mkdtemp(prefix="tab-triage-")
     try:
         dst = os.path.join(tmp, os.path.basename(db_path))
         try:
@@ -208,7 +208,7 @@ def from_tab_groups_db(db_path: str, group_tag_format: str, exclude_groups=()):
         out.append({
             "title": r["title"] or "",
             "url": r["url"],
-            # Same rendering as stg2gl's group tag: "Work" -> "tg/work"
+            # group_tag_format, e.g. "Work" -> "tg/work"
             "source": norm_tag(group_tag_format.replace("{group}", r["grp"])),
         })
     return out
@@ -217,7 +217,7 @@ def from_tab_groups_db(db_path: str, group_tag_format: str, exclude_groups=()):
 def from_tab_groups_gui(repo_dir: str, names, group_tag_format: str):
     """Fallback: click each named group in the sidebar, then read the front window.
 
-    This is the same GUI scripting bin/stg2gl --mode select uses. It needs
+    This clicks the group in Safari's sidebar with GUI scripting. It needs
     Accessibility permission, it switches the front window to each group
     in turn, and partial name matching applies ("work" can hit "Homework").
     """

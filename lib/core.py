@@ -1,13 +1,9 @@
-"""Shared logic for stg2gl and stg2gl-triage.
+"""Small shared helpers for tab-triage: URLs, tags, markdown, GoodLinks.
 
 Everything here is pure Python standard library so it runs on the
 python3 that ships with macOS (3.9 via the Command Line Tools) and on
 Linux for the unit tests. Nothing in this module talks to Safari; the
 only side effect is `save_goodlinks`, which shells out to `open`.
-
-These functions used to live inside the Python heredoc in bin/stg2gl.
-They were moved here, unchanged in behavior, so the triage command can
-reuse the same skip and tag rules instead of keeping a second copy.
 """
 
 from __future__ import annotations
@@ -64,33 +60,6 @@ def site_of(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
-def parse_front_tab_lines(text: str):
-    """Parse export_tabs.applescript output (2 lines per tab: title, url).
-
-    The script returns plain text instead of JSON so no shell ever sees a
-    page title (see the comment at the top of that script for the `echo`
-    escape problem this replaced).
-
-    Split on "\\n" only. str.splitlines() would also split on Unicode line
-    separators (U+2028 etc.), which AppleScript does not strip and which a
-    page title can contain, and that would break the pairing.
-
-    An odd line count means the pairing cannot be trusted, so raise instead
-    of guessing: a shifted pairing would save titles as URLs and URLs under
-    the wrong titles.
-    """
-    # osascript ends its output with one newline and $(...) strips trailing
-    # newlines; either way, trailing newlines carry no data (the script
-    # skips tabs with an empty URL, so the last line is never empty).
-    text = text.rstrip("\n")
-    if not text:
-        return []
-    lines = text.split("\n")
-    if len(lines) % 2 != 0:
-        raise ValueError(f"tab export returned {len(lines)} lines, not a multiple of 2")
-    return [{"title": lines[i], "url": lines[i + 1]} for i in range(0, len(lines), 2)]
-
-
 def dedupe_keep_order(items):
     """Drop empty and repeated values while keeping first-seen order."""
     out = []
@@ -103,12 +72,23 @@ def dedupe_keep_order(items):
 
 
 # ---------------------------------------------------------------------------
-# Markdown escaping (shared by stg2gl --output markdown and the triage file)
+# Markdown escaping (triage file and vault lists)
 # ---------------------------------------------------------------------------
 
+# Every character Python's str.splitlines() treats as a line break. A page
+# title containing one (U+2028 is the usual suspect) would split its line
+# in any tool that reads the file that way, so titles get spaces instead.
+_LINE_BREAKS_RE = re.compile("[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
+def one_line(s: str) -> str:
+    """Replace every kind of line break with a space."""
+    return _LINE_BREAKS_RE.sub(" ", s)
+
+
 def md_escape_link_text(s: str) -> str:
-    """Escape characters that break markdown link text: \\ [ ] and newlines."""
-    return s.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("\n", " ")
+    """Escape characters that break markdown link text: \\ [ ] and line breaks."""
+    return one_line(s.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]"))
 
 
 def md_escape_url(s: str) -> str:
@@ -126,16 +106,14 @@ def md_escape_url(s: str) -> str:
 # ---------------------------------------------------------------------------
 
 class TagRules:
-    """Compiled form of the skip and tag sections of rules.json.
+    """Compiled skip_url_* and *_tags sections of rules.json.
 
     Compiling once up front means a bad regex is reported a single time
-    (as a warning, matching the old heredoc behavior) instead of on
-    every tab.
+    (as a warning) instead of on every tab.
     """
 
     def __init__(self, cfg: dict, warn=None):
-        # `warn` lets tests capture warnings; default prints to stderr
-        # exactly like the original heredoc did.
+        # `warn` lets tests capture warnings; default prints to stderr.
         self._warn = warn or (lambda msg: print(msg, file=sys.stderr))
 
         self.skip_prefixes = tuple(cfg.get("skip_url_prefixes", []))
@@ -149,10 +127,6 @@ class TagRules:
                 self._warn(f"Warning: invalid skip_url_regex pattern {p!r}: {e}")
 
         self.domain_tags = cfg.get("domain_tags", {})
-
-        # Use simple string replacement instead of str.format() to prevent
-        # format string injection (e.g. {group.__class__} in a malicious rules.json)
-        self.group_tag_template = cfg.get("group_tag_format", "tg/{group}")
 
         # Pre-compile and validate keyword_tags regexes
         self.keyword_tags = []
@@ -169,12 +143,10 @@ class TagRules:
     # -- skipping ----------------------------------------------------------
 
     def should_skip(self, url: str):
-        """Check if a URL should be skipped.
+        """Check if a URL should be dropped before triage.
 
         Returns False if the URL is fine, or a string describing why it is
-        skipped. The strings are parsed by stg2gl's verification report
-        ("unsaveable ..." and "empty URL" are listed individually), so do
-        not reword them.
+        skipped (only counted in the collect report).
         """
         if not url:
             return "empty URL"
@@ -188,16 +160,11 @@ class TagRules:
 
     # -- tagging -----------------------------------------------------------
 
-    def group_tag(self, group_name: str) -> str:
-        """Render group_tag_format for one group, e.g. "Work" -> "tg/work"."""
-        # Safe string replacement — no Python format string interpretation
-        return norm_tag(self.group_tag_template.replace("{group}", group_name))
-
     def content_tags(self, url: str, title: str):
-        """Tags derived only from the URL and title (domain + keyword rules).
+        """Topic tags from the URL and title (domain_tags + keyword_tags).
 
-        The triage command uses this directly because it supplies its own
-        source tags (window / tab group / device) instead of one group tag.
+        Source tags (window / tg/<group> / device/<name>) are added by the
+        collectors, not here.
         """
         tags = []
         host = host_of(url)
@@ -218,17 +185,6 @@ class TagRules:
                 tags.extend([norm_tag(x) for x in rule["tags"]])
         return dedupe_keep_order(tags)
 
-    def apply_rules(self, url: str, title: str, group_name: str, base_tags=()):
-        """Full stg2gl tag list, in the documented order:
-        group tag, base tags, domain tags, keyword tags. Deduplicated."""
-        tags = [self.group_tag(group_name)]
-        for bt in base_tags:
-            if bt:
-                tags.append(norm_tag(bt))
-        tags.extend(self.content_tags(url, title))
-        return dedupe_keep_order(tags)
-
-
 # ---------------------------------------------------------------------------
 # GoodLinks output
 # ---------------------------------------------------------------------------
@@ -239,20 +195,6 @@ def goodlinks_available() -> bool:
         return subprocess.run(["open", "-Ra", "GoodLinks"], capture_output=True).returncode == 0
     except FileNotFoundError:  # no `open` command: not macOS
         return False
-
-
-def check_goodlinks_available():
-    """Pre-flight: verify GoodLinks.app is installed and can handle its URL scheme.
-
-    Exits the process (status 1) if it is missing, so a long batch never
-    starts and then fails on every item.
-    """
-    if not goodlinks_available():
-        print(
-            "Error: GoodLinks.app not found. Install it or use --output json/sqlite/markdown.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
 
 
 def goodlinks_save_url(url: str, tags) -> str:

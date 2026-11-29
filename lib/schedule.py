@@ -1,4 +1,4 @@
-"""Run `stg2gl-triage auto` on a schedule with launchd (option 1).
+"""Run `tab-triage auto` on a schedule with launchd.
 
 launchd is macOS's own job scheduler. A "launch agent" is a plist in
 ~/Library/LaunchAgents that runs a command as you, while you are logged
@@ -24,7 +24,7 @@ import os
 import plistlib
 import subprocess
 
-LABEL = "com.stg2gl.triage"
+LABEL = "com.tab-triage.auto"
 # Homebrew paths first so terminal-notifier is found; launchd's default
 # PATH is only /usr/bin:/bin:/usr/sbin:/sbin.
 JOB_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -42,7 +42,7 @@ def plist_path():
 
 
 def log_path():
-    return os.path.expanduser("~/Library/Logs/stg2gl-triage.log")
+    return os.path.expanduser("~/Library/Logs/tab-triage.log")
 
 
 def _parse_time(hhmm: str):

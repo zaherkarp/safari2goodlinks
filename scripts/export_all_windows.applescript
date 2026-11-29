@@ -5,13 +5,13 @@
 --     <window index>
 --     <title>
 --     <url>
--- bin/stg2gl-triage (lib/collect.py) parses this into records.
+-- bin/tab-triage (lib/collect.py) parses this into records.
 --
--- Why not JSON like export_tabs.applescript: that script pipes the text
--- through `echo` in `do shell script`. On macOS /bin/sh is bash with
--- xpg_echo on, so `echo` expands backslash escapes such as "\n" inside a
--- page title, which could split one record into two. Returning the text
--- directly and letting Python split it avoids the shell entirely.
+-- Why plain text and not JSON built with `do shell script`: on macOS
+-- /bin/sh is bash with xpg_echo on, so `echo` expands backslash escapes
+-- such as "\n" inside a page title, which could split one record into
+-- two. Returning the text directly and letting Python split it avoids the
+-- shell entirely.
 --
 -- Only windows of the current Tab Group state are visible here: a window
 -- shows one Tab Group (or no group) at a time. Tabs in groups that are not

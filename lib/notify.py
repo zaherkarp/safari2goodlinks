@@ -19,7 +19,7 @@ def notify(title: str, message: str, open_path: str = None) -> str:
     """Post a notification. Returns which method was used, for logging."""
     tn = shutil.which("terminal-notifier")
     if tn:
-        cmd = [tn, "-title", title, "-message", message, "-group", "stg2gl-triage"]
+        cmd = [tn, "-title", title, "-message", message, "-group", "tab-triage"]
         if open_path:
             cmd += ["-open", "file://" + urllib.parse.quote(open_path)]
         subprocess.run(cmd, capture_output=True, timeout=15)
