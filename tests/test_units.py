@@ -354,6 +354,20 @@ class ReaderTests(unittest.TestCase):
             collect.from_icloud("/nonexistent/CloudTabs.db")
 
 
+class CleanUrl(unittest.TestCase):
+    def test_tracking_parameters_are_removed_and_the_rest_kept_exactly(self):
+        f = core.clean_url
+        self.assertEqual(f("https://a.com/p?utm_source=nl&id=7&utm_medium=email"), "https://a.com/p?id=7")
+        self.assertEqual(f("https://a.com/p?hashed_user=abc&mc_eid=1&mc_cid=2"), "https://a.com/p")
+        self.assertEqual(f("https://a.com/p?q=a%20b&FBCLID=x&page=2#top"), "https://a.com/p?q=a%20b&page=2#top")
+        self.assertEqual(f("https://a.com/p?cndid=9&share_id=z&ref_src=tw"), "https://a.com/p")
+
+    def test_urls_without_tracking_are_returned_unchanged(self):
+        for u in ("https://a.com/p", "https://a.com/p?id=7&x", "https://a.com/p#frag",
+                  "https://a.com/?p=9170", "https://a.com/p?utmost=1"):
+            self.assertEqual(core.clean_url(u), u)
+
+
 class EnrichCommand(unittest.TestCase):
     CFG = {"vault_path": "/v", "enrich": {"repo": "/r", "inbox": "media/Tab media inbox.md",
                                           "out_items": "media/items"}}

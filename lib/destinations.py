@@ -167,7 +167,7 @@ def write_list(dest: dict, items, vault: str, date: str) -> str:
     keep_comments = dest.get("comments", True)
 
     def line(it):
-        bare = type(it)(title=it.title, url=it.url, category=it.category,
+        bare = type(it)(title=it.title, url=core.clean_url(it.url), category=it.category,
                         tags=it.tags if keep_tags else [],
                         comment=it.comment if keep_comments else "")
         return bare.to_line()
@@ -348,11 +348,11 @@ def write_media_list(dest: dict, items, vault: str) -> str:
     present = {core.url_key(u) for u in _LINK_URL_RE.findall(text)}
     new_lines = []
     for it in items:
-        key = core.url_key(it.url)
+        key = core.url_key(core.clean_url(it.url))
         if key in present:
             continue
         present.add(key)
-        new_lines.append(f"- [{clean_media_title(it.title, it.url)}]({core.md_escape_url(it.url)})")
+        new_lines.append(f"- [{clean_media_title(it.title, it.url)}]({core.md_escape_url(core.clean_url(it.url))})")
     if new_lines:
         text = insert_media_lines(text, dest["section"], dest.get("subsection"), new_lines)
     tmp = path + ".tmp"
@@ -373,7 +373,7 @@ def bookmarks_html(items, folder: str) -> str:
     """
     now = int(datetime.now(timezone.utc).timestamp())
     rows = [
-        f'        <DT><A HREF="{html.escape(it.url, quote=True)}" ADD_DATE="{now}">'
+        f'        <DT><A HREF="{html.escape(core.clean_url(it.url), quote=True)}" ADD_DATE="{now}">'
         f"{html.escape(it.title or it.url)}</A>"
         for it in items
     ]

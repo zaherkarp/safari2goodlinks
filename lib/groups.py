@@ -12,6 +12,10 @@ Config, "group_map" in rules.json, keyed by Tab Group name:
   "category"  A category, or a list of allowed categories. With a list,
               the URL rules pick which one (an IMDb page in "to watch"
               goes to movie, a YouTube video to read).
+  "also"      Extra categories a URL rule may choose in this group without
+              the tab being held: "to read" with "also": ["manga"] sends a
+              manga page to manga. It never applies to tabs no rule
+              recognises, which still follow "category".
   "strict"    Hold tabs that look misfiled in the "check" section instead
               of filing them: a URL rule says something other than the
               group (a YouTube video in "to manga"), or, for a list, no
@@ -116,7 +120,8 @@ class GroupMap:
         allowed = entry.get("category")
         allowed = [allowed] if isinstance(allowed, str) else list(allowed or [])
         strict = entry.get("strict", False)
-        if guess.category in allowed:
+        also = entry.get("also") or []
+        if guess.category in allowed or guess.category in also:
             # Group and URL agree; an auto rule may still send it at once.
             return Decision(guess.category, f"{where}; {guess.why}", auto=guess.auto)
         if not strict:
@@ -151,7 +156,7 @@ def validate(group_map: dict, categories) -> list:
             if not cats or not isinstance(cats, list):
                 problems.append(f'{where}: "category" must be a name or a non-empty list')
                 continue
-            for c in cats:
+            for c in cats + list(e.get("also") or []):
                 if c not in categories:
                     problems.append(f'{where}: category "{c}" is not in "categories"')
         elif not isinstance(e["note"], str) or not e["note"].endswith(".md"):

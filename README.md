@@ -173,6 +173,10 @@ Once a group's tabs are saved, delete the group in Safari (right-click, then Del
 - a rule says something else, such as a YouTube video in "to manga" or a shop page in "to read";
 - the group allows several categories and no rule could choose between them.
 
+`"also": ["manga"]` lists extra categories a URL rule may choose in that group without the tab being held. With it, a manga page in "to read" goes to manga instead of check. It never applies to pages no rule recognises, which still follow `category`.
+
+Links are written to GoodLinks, notes and import files without tracking parameters (`utm_*`, `fbclid`, `mc_eid`, `hashed_user` and similar, listed in `lib/core.py`). The triage file and the ledger keep the original URL, because that is what Safari shows and what closing a tab matches.
+
 Note groups don't need `strict`: a project note takes anything. A login or search page in a note group still goes to check, because it is probably junk.
 
 Each check line carries a tag such as `looks-like:read`, which says what the URL suggests. Move the line to the right section. Lines you leave in check stay there on every run until you move them, and they are never sent anywhere. The tag is removed before a tab is sent anywhere.

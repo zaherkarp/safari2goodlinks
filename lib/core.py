@@ -47,6 +47,38 @@ def url_key(url: str) -> str:
     return base.replace("(", "%28").replace(")", "%29")
 
 
+# Query parameters that only say who sent you or where you clicked from.
+# Removed when a link is written to GoodLinks, a note or an import file, so
+# nothing like a newsletter subscriber token ends up in your notes. Matched
+# by name, case-insensitively. Anything not listed is kept, because other
+# parameters can change the page.
+TRACKING_PARAMS = {
+    "fbclid", "gclid", "dclid", "msclkid", "yclid", "twclid", "igshid",
+    "mc_cid", "mc_eid", "mkt_tok", "hashed_user", "_hsenc", "_hsmi",
+    "cndid", "share_id", "ref_src", "s_cid",
+}
+TRACKING_PREFIXES = ("utm_",)
+
+
+def clean_url(url: str) -> str:
+    """The URL without tracking parameters. Everything else is untouched:
+    the remaining parameters keep their order and exact spelling, and so
+    does the #fragment. Used only for OUTPUT. The ledger and the tab closer
+    keep the original URL, because that is what Safari shows."""
+    base, hash_, frag = url.partition("#")
+    path, q, query = base.partition("?")
+    if not q:
+        return url
+    keep = []
+    for part in query.split("&"):
+        name = part.split("=", 1)[0].lower()
+        if name in TRACKING_PARAMS or name.startswith(TRACKING_PREFIXES):
+            continue
+        keep.append(part)
+    out = path + ("?" + "&".join(keep) if keep else "")
+    return out + hash_ + frag
+
+
 def site_of(url: str) -> str:
     """Hostname without port and without a leading "www.".
 

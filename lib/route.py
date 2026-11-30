@@ -188,7 +188,7 @@ def route_batch(groups, categories, tcfg, throttle_ms: int, ledger, now, learn: 
                 break
             kept = []
             for it in live:
-                r = core.save_goodlinks(it.url, it.tags if d.get("tags", True) else [], throttle_ms)
+                r = core.save_goodlinks(core.clean_url(it.url), it.tags if d.get("tags", True) else [], throttle_ms)
                 if r is True:
                     kept.append(it)
                 else:
