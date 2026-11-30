@@ -14,9 +14,9 @@
   "page_hints_max": 150,
 
   "sources": {
-    "windows": true,
-    "tab_groups": { "method": "db", "names": [], "exclude": [] },
-    "icloud": { "enabled": true, "exclude_devices": [] }
+    "windows": false,
+    "tab_groups": { "method": "db", "db_path": "~/Downloads/ingest/safari-dump-1129/SafariTabs.db", "names": [], "exclude": [] },
+    "icloud": { "enabled": true, "db_path": "~/Downloads/ingest/safari-dump-1129/CloudTabs.db", "exclude_devices": [] }
   },
 
   "categories": {
