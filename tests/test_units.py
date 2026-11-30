@@ -238,11 +238,18 @@ class MediaListTests(unittest.TestCase):
         self.assertEqual(c("4 | Chapter 4: Kikai Shikake no Senmetsu Shoujo", "https://example.com/x"),
                          "Kikai Shikake no Senmetsu Shoujo")
         self.assertEqual(c("Berserk - Chapter 220", "https://example.com/x"), "Berserk")
-        self.assertEqual(c("Split Fiction Home: Electronic Arts", "https://www.ea.com/games/split-fiction"),
-                         "Split Fiction")
-        # Left alone: a title that merely contains the words, and a bare "Home".
-        self.assertEqual(c("Chapter and Verse", "https://example.com/x"), "Chapter and Verse")
-        self.assertEqual(c("Home", "https://example.com/x"), "Home")
+        self.assertEqual(c("Berserk - Chapter 220.5", "https://example.com/x"), "Berserk")
+        self.assertEqual(c("Berserk: Ch.12", "https://example.com/x"), "Berserk")
+        # Left alone: real titles the patterns must not damage.
+        for t in ("Spider-Man: Far From Home", "Sweet Home", "Welcome Home: A Story",
+                  "(500) Days of Summer", "(12) Angry Men", "(2001) A Space Odyssey",
+                  "It: Chapter Two", "Chapter 7: The Movie", "Chapter and Verse", "Home"):
+            self.assertEqual(c(t, "https://example.com/x"), t)
+        # A long whitespace run stays fast (it was quadratic).
+        import time
+        t0 = time.time()
+        c("1" + " " * 20000 + "|" + " " * 20000 + "x", "https://example.com/x")
+        self.assertLess(time.time() - t0, 0.5)
         self.assertEqual(c("Home Alone (1990)", "https://example.com/x"), "Home Alone (1990)")
 
     def test_insert_creates_sections_and_respects_topics(self):
