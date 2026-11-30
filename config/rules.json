@@ -57,8 +57,8 @@
   },
 
   "group_map": {
-    "to read":             { "category": "read", "strict": true },
-    "to watch":            { "category": ["movie", "show", "read"], "strict": true },
+    "to read":             { "category": "read", "also": ["manga"], "strict": true },
+    "to watch":            { "category": ["movie", "show", "read"], "also": ["manga"], "strict": true },
     "to manga":            { "category": "manga", "strict": true },
     "games to try":        { "category": "game", "strict": true },
 
@@ -100,7 +100,7 @@
     { "category": "show", "why": "TV or anime series page",
       "url_regex": "(themoviedb\\.org/tv/|trakt\\.tv/shows/|myanimelist\\.net/anime/|anilist\\.co/anime/)" },
     { "category": "manga", "why": "manga page",
-      "url_regex": "(myanimelist\\.net/manga/|anilist\\.co/manga/|mangadex\\.org/title/|mangaupdates\\.com/series)" },
+      "url_regex": "(myanimelist\\.net/manga/|anilist\\.co/manga/|mangadex\\.org/title/|mangaupdates\\.com/series|://[^/]*manga|/manga/)" },
     { "category": "book", "why": "book page",
       "url_regex": "(goodreads\\.com/book/show/|openlibrary\\.org/works/|thestorygraph\\.com/books/)" },
     { "category": "game", "why": "game page",

@@ -47,6 +47,9 @@ class Env:
         for dest in cfg["categories"]["bookmark"]["send"]:
             if dest["type"] == "safari_bookmarks":
                 dest["dir"] = self.downloads
+        # The repo's config is the owner's personal one (loose windows may be
+        # off there); the sandbox always reads windows from the fake Safari.
+        cfg["sources"]["windows"] = True
         cfg["sources"]["tab_groups"]["db_path"] = tabs_db
         cfg["sources"]["icloud"]["db_path"] = cloud
         cfg["throttle_ms"] = 0
@@ -200,6 +203,29 @@ class TriageE2E(unittest.TestCase):
             self.assertEqual(e.run("collect").returncode, 0)
             r = e.run("apply", "--dry-run", "--limit", "1")
             self.assertIn("2 more wait for the next apply", r.stderr)
+
+    def test_tracking_is_stripped_and_manga_in_a_read_group_goes_to_manga(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Env(d, [], groups={"to read": [
+                ("Article", "https://blog.example.com/post?utm_source=nl&hashed_user=SECRET&id=7"),
+                ("Chapter 90", "https://www.mangaread.org/manga/some-title/chapter-90/"),
+            ]})
+            r = e.run("collect")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            from triage import parse
+            _s, items, _w = parse(e.read(e.triage), e.categories)
+            self.assertEqual({it.title: it.category for it in items},
+                             {"Article": "read", "Chapter 90": "manga"})
+
+            r = e.run("apply")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sent = e.read(e.open_log)
+            self.assertIn("blog.example.com", sent)
+            self.assertNotIn("SECRET", sent)
+            self.assertNotIn("utm_", sent)
+            self.assertIn("id%3D7", sent)            # real parameters survive
+            inbox = e.read(e.vault, "media", "Tab media inbox.md")
+            self.assertIn("mangaread.org/manga/some-title/chapter-90/", inbox)
 
     def test_missing_source_is_a_warning_not_a_failure(self):
         with tempfile.TemporaryDirectory() as d:
