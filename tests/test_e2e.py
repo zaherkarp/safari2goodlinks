@@ -185,6 +185,8 @@ class TriageE2E(unittest.TestCase):
             r = e.run("apply", "--limit", "1")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertRegex(r.stderr, r"deferred:\s+2 left in the file")
+            # Done line: held = sorting still needed, deferred = next batches.
+            self.assertRegex(r.stderr, r"saved=2 held=1 deferred=2 ")
             self.assertIn("state=pending", e.read(e.triage))
             self.assertEqual(len(e.read(e.bin, "close.log").split()), 1)
 
