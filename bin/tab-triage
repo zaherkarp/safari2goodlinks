@@ -582,8 +582,8 @@ def _apply(args, tcfg, path):
     total = sum(len(groups[c]) for c in names)
     status = "PARTIAL_FAILURE" if failed else "OK"
     warn("")
-    warn(f"Done. total={total} saved={sum(res['routed'].values())} skipped={len(groups[UNSORTED]) + len(groups[CHECK])} "
-         f"failed={len(failed)} status={status}")
+    warn(f"Done. total={total} saved={sum(res['routed'].values())} held={len(groups[UNSORTED]) + len(groups[CHECK])} "
+         f"deferred={len(deferred)} failed={len(failed)} status={status}")
     return 2 if failed else 0
 
 
