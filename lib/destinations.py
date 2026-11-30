@@ -213,6 +213,14 @@ _TYPE_TAG_RE = re.compile(
     r"\s*(\d{4})?[^)]*\)", re.I)
 # Store phrasing around a title: "Save 50% on Hollow Knight on Steam".
 _SAVE_PREFIX_RE = re.compile(r"^Save \d+% on\s+", re.I)
+# Manga reader pages put the chapter, not the series, in the title:
+# "(#015) Monkey Hunting | MANGA Plus", "11 | Chapter 220: Berserk",
+# "Berserk - Chapter 220". Reduced to the series, which is what a lookup
+# can match. Leading "(#015)" / "11 | Chapter 220:" go; so do trailing
+# "- Chapter 220" tails and reader-site names the domain label misses.
+_CHAPTER_PREFIX_RE = re.compile(r"^\s*(?:\(#\d+\)\s*|\d+\s*\|\s*(?:Chapter|Ch\.?|Episode)\s*[\d.]+\s*[:\-]\s*)", re.I)
+_CHAPTER_SUFFIX_RE = re.compile(r"\s*[:|\-\u2013]\s*(?:Chapter|Ch\.?)\s*[\d.]+\b.*$", re.I)
+_READER_TAILS = ("manga plus", "manga reader", "manga online", "read manga")
 # Site names that differ from the domain's own label.
 _SITE_ALIASES = {"steampowered": ("steam",), "themoviedb": ("tmdb", "the movie database")}
 
@@ -225,11 +233,16 @@ def clean_media_title(title: str, url: str) -> str:
       the site, so the metadata lookup searches for the work, not the site;
     - replaces [ ] with ( ), because the media generator's link pattern
       does not allow "]" inside link text.
+    - reduces manga chapter pages to the series. Store "Home: Publisher"
+      tails are NOT stripped: no rule told "Far From Home" from them;
     - turns IMDb's "(TV Series 2023- )" into "(2023)" and drops store
       phrasing like "Save 50% on ... on Steam".
     Years stay: the generator uses them as hints.
     """
     t = _INVISIBLE_RE.sub("", title or "").strip()
+    # One space per whitespace run first: keeps the regexes below linear.
+    t = re.sub(r"\s+", " ", t)
+    t = _CHAPTER_PREFIX_RE.sub("", t)
     host = core.site_of(url)
     parts = host.split(".")
     label = parts[-2] if len(parts) >= 2 else host
@@ -247,6 +260,8 @@ def clean_media_title(title: str, url: str) -> str:
             t, stripped_site = head, True
         elif stripped_site and tail in _KIND_WORDS:
             t = head
+        elif tail in _READER_TAILS:
+            t = head
         else:
             break
     # " on Steam" style suffix naming the site.
@@ -255,6 +270,7 @@ def clean_media_title(title: str, url: str) -> str:
             t = t[: -(len(n) + 4)].strip()
             break
     t = _SAVE_PREFIX_RE.sub("", t)
+    t = _CHAPTER_SUFFIX_RE.sub("", t) or t
     t = _TYPE_TAG_RE.sub(lambda m: f" ({m.group(1)})" if m.group(1) else "", t)
     t = core.one_line(t).replace("[", "(").replace("]", ")")
     return re.sub(r"\s+", " ", t).strip() or url
