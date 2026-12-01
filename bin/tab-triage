@@ -679,6 +679,43 @@ def cmd_lint(args):
 # status / forget
 # ---------------------------------------------------------------------------
 
+def cmd_groups(args):
+    """Read-only: which Tab Groups are fully saved and safe to delete in Safari."""
+    tcfg = load_config(args.rules)
+    tg = tcfg["sources"].get("tab_groups", {})
+    if tg.get("method") != "db":
+        warn('groups needs sources.tab_groups.method = "db" (it reads SafariTabs.db).')
+        return 1
+    gtf = tcfg.get("group_tag_format", "tg/{group}")
+    prefix = core.norm_tag(gtf.split("{group}", 1)[0])
+    try:
+        records = collect.from_tab_groups_db(tg["db_path"], gtf, tg.get("exclude", []))
+    except collect.CollectError as e:
+        warn(f"groups: {e}")
+        return 1
+    path = os.path.expanduser(args.file or tcfg["triage_file"])
+    held = set()
+    if os.path.exists(path):
+        held = {core.url_key(it.url) for it in read_triage(path, tcfg)[1]}
+    ledger = route.Ledger(tcfg["ledger"])
+    rules = core.TagRules(tcfg)
+    rep = groups.group_report(records, prefix, ledger.category_of, held, core.url_key, rules.should_skip)
+    ledger.close()
+    safe = [g for g in rep if not g["keep"]]
+    print(f"Safe to delete in Safari ({len(safe)}): every tab is saved")
+    for g in safe:
+        print(f"  {g['group']}  ({g['total']} tabs)")
+    print(f"\nKeep ({len(rep) - len(safe)}): tabs not saved yet")
+    for g in rep:
+        if g["keep"]:
+            print(f"  {g['group']}  {g['saved']} of {g['total']} saved; {g['held']} held, {g['open']} not in the file")
+            if args.tabs:
+                for t in g["keep"]:
+                    print(f"      {t[:90]}")
+    print("\nThe snapshot is read from sources.tab_groups.db_path; refresh it before trusting this.")
+    return 0
+
+
 def cmd_status(args):
     tcfg = load_config(args.rules)
     path = os.path.expanduser(args.file or tcfg["triage_file"])
@@ -832,6 +869,10 @@ def main(argv=None):
     en.add_argument("--dry-run", action="store_true", help="show which notes would be written; write nothing")
     en.add_argument("--no-lookup", action="store_true", help="skip Wikidata; write plain notes")
     en.set_defaults(func=cmd_enrich)
+
+    gr = sub.add_parser("groups", help="which Tab Groups are fully saved and safe to delete in Safari (read-only)")
+    gr.add_argument("--tabs", action="store_true", help="list the tabs still to keep in each group")
+    gr.set_defaults(func=cmd_groups)
 
     s = sub.add_parser("status", help="triage file, ledger, learned rules, schedule")
     s.set_defaults(func=cmd_status)

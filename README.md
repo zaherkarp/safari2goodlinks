@@ -66,6 +66,7 @@ Set `vault_path` in `config/rules.json` if your Obsidian vault is not at the def
 ./bin/tab-triage enrich              # media inbox -> notes for the media dashboard (needs network;
                                      # needs the deterministic-media-metadata-generator repo, see "enrich" in the rules)
 ./bin/tab-triage status
+./bin/tab-triage groups [--tabs]       # which Tab Groups are fully saved, so safe to delete in Safari (read-only; --tabs lists the tabs still to keep)
 ```
 
 The triage file has one `## section` per category, after two holding sections: `unsorted` and `check`. A comment at the top says where each section goes. Editing it:
