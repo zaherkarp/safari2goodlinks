@@ -186,9 +186,9 @@ class TriageE2E(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertRegex(r.stderr, r"deferred:\s+2 left in the file")
             # Done line: held = sorting still needed, deferred = next batches.
-            self.assertRegex(r.stderr, r"saved=2 held=1 deferred=2 ")
+            self.assertRegex(r.stderr, r"routed=2 held=1 deferred=2 ")
             self.assertIn("state=pending", e.read(e.triage))
-            self.assertEqual(len(e.read(e.bin, "close.log").split()), 1)
+            self.assertFalse(os.path.exists(os.path.join(e.bin, "close.log")))
 
             r = e.run("apply", "--limit", "1")
             self.assertRegex(r.stderr, r"deferred:\s+1 left in the file")
@@ -197,7 +197,7 @@ class TriageE2E(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertNotIn("deferred:", r.stderr)
             self.assertIn("state=applied", e.read(e.triage))
-            self.assertEqual(len(e.read(e.bin, "close.log").split()), 3)
+            self.assertFalse(os.path.exists(os.path.join(e.bin, "close.log")))
 
     def test_apply_limit_dry_run_reports_what_waits(self):
         with tempfile.TemporaryDirectory() as d:
@@ -229,7 +229,7 @@ class TriageE2E(unittest.TestCase):
             inbox = e.read(e.vault, "media", "Tab media inbox.md")
             self.assertIn("mangaread.org/manga/some-title/chapter-90/", inbox)
 
-    def test_groups_report_lists_only_fully_saved_groups_as_safe(self):
+    def test_groups_report_requires_verified_archive_links(self):
         with tempfile.TemporaryDirectory() as d:
             e = Env(d, [], groups={
                 "to read": [("Essay", "https://blog.example.com/essay"),
@@ -239,14 +239,14 @@ class TriageE2E(unittest.TestCase):
             self.assertEqual(e.run("collect").returncode, 0)
             r = e.run("groups")
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("Safe to delete in Safari (0)", r.stdout)   # nothing applied yet
+            self.assertIn("Ready for live review (0)", r.stdout)
 
             self.assertEqual(e.run("apply").returncode, 0)
             r = e.run("groups", "--tabs")
-            self.assertIn("Safe to delete in Safari (1)", r.stdout)
+            self.assertIn("Ready for live review (1)", r.stdout)
             self.assertRegex(r.stdout, r"keebs\s+\(1 tabs\)")
-            # "to read" still has the localhost tab that nothing saved.
-            self.assertRegex(r.stdout, r"to-read\s+1 of 2 saved; 0 held, 1 not in the file")
+            # GoodLinks acceptance is pending; localhost was never archived.
+            self.assertRegex(r.stdout, r"to-read\s+0 of 2 archive links verified; 0 held")
             self.assertIn("Local", r.stdout.split("Keep")[1])
 
     def test_missing_source_is_a_warning_not_a_failure(self):
@@ -301,8 +301,7 @@ class MediaE2E(unittest.TestCase):
             self.assertIn("## SHOWS\n- [Frieren: Beyond Journey's End (2023)](https://www.imdb.com/title/tt22248376/)\n", inbox)
             self.assertIn("## BOOKS\n\n### Manga\n- [Berserk](https://myanimelist.net/manga/2/Berserk)\n", inbox)
             self.assertIn("## GAMES\n- [Hollow Knight](https://store.steampowered.com/app/367520/Hollow_Knight/)\n", inbox)
-            # Media tabs close like any other routed tab.
-            self.assertEqual(len(e.read(e.bin, "close.log").split()), 4)
+            self.assertFalse(os.path.exists(os.path.join(e.bin, "close.log")))
 
     def test_bad_category_config_stops_with_a_clear_error(self):
         with tempfile.TemporaryDirectory() as d:

@@ -143,41 +143,19 @@ class GroupMap:
 
 # -- groups report -------------------------------------------------------------
 
-def group_report(records, prefix, category_of, held_keys, url_key, should_skip):
-    """Which Tab Groups are fully saved, so you can delete them in Safari.
-
-    records      Tab Group tabs as collect reads them ({"url", "title", "source"}).
-    prefix       the group tag prefix, e.g. "tg/".
-    category_of  url -> category it was routed to, or None.
-    held_keys    url_keys still waiting in the triage file.
-    Returns [{"group", "total", "saved", "held", "open", "keep": [titles...]}]
-    sorted safe-to-delete first. A tab counts as saved only when it was routed
-    to a category other than "skip" (skipped tabs were saved nowhere). "open"
-    is every other tab: never collected, skipped by rule, or routed to skip.
-    A group is safe only when every tab is saved. Duplicate URLs count once.
-    """
+def group_report(items, prefix):
+    """Summarize verified evidence, counting every snapshot occurrence."""
     groups = {}
-    for r in records:
-        tag = next((t for t in [r["source"]] if t.startswith(prefix)), None)
-        if tag is None:
-            continue
-        g = groups.setdefault(tag[len(prefix):], {})
-        g.setdefault(url_key(r["url"]), r)
+    for item in items:
+        if item["source"].startswith(prefix):
+            groups.setdefault(item["source"][len(prefix):], []).append(item)
     out = []
     for name, tabs in groups.items():
-        saved = held = 0
-        keep = []
-        for key, r in tabs.items():
-            cat = None if should_skip(r["url"]) else category_of(r["url"])
-            if key in held_keys:
-                held += 1
-                keep.append(r["title"] or r["url"])
-            elif cat and cat != "skip":
-                saved += 1
-            else:
-                keep.append(r["title"] or r["url"])
+        saved = sum(t["archive_verified"] for t in tabs)
+        held = sum(t["status"] == "held" for t in tabs)
+        keep = [t["title"] or t["url"] for t in tabs if not t["eligible_for_review"]]
         out.append({"group": name, "total": len(tabs), "saved": saved, "held": held,
-                    "open": len(tabs) - saved - held, "keep": keep})
+                    "open": len(tabs) - saved, "keep": keep})
     return sorted(out, key=lambda g: (len(g["keep"]) > 0, g["group"]))
 
 

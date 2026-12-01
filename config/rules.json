@@ -7,7 +7,7 @@
   "bookmark_bare_domains": true,
 
   "auto_route": true,
-  "close_tabs": true,
+  "close_tabs": false,
   "close_tabs_keep_domains": [],
   "learn": { "enabled": true, "min_count": 3, "min_share": 0.8 },
   "page_hints": "off",

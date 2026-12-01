@@ -8,12 +8,15 @@ order, handles failures per item or per category, and records results.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 
 import core
 import destinations as dest
+from review import FileVerifier
 from core import site_of, url_key
 from groups import LOOKS_LIKE, GroupMap
 
@@ -36,6 +39,9 @@ class Ledger:
                  learn.py derives learned rules and statistics from it.
       runs       one row per collect: how many tabs were classified and
                  how many no rule could place. Feeds `status` advice.
+      archives   exact source URLs and destination artifact paths. These
+                 are evidence locations, rechecked instead of trusted.
+      closure_reviews  exact per-tab approvals and observed outcomes.
     """
 
     def __init__(self, path: str):
@@ -80,6 +86,21 @@ class Ledger:
                 auto_routed INTEGER NOT NULL,
                 labeled     INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS archives (
+                url TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                artifacts TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS closure_reviews (
+                id TEXT PRIMARY KEY,
+                approved_at TEXT NOT NULL,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                inventory TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                outcome TEXT NOT NULL
+            );
             """
         )
 
@@ -97,6 +118,26 @@ class Ledger:
             "INSERT OR REPLACE INTO routed (url_key, url, title, category, routed_at) VALUES (?, ?, ?, ?, ?)",
             (url_key(url), url, title, category, datetime.now(timezone.utc).isoformat()),
         )
+
+    def record_artifacts(self, url, category, artifacts):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO archives (url, category, artifacts, recorded_at) VALUES (?, ?, ?, ?)",
+            (url, category, json.dumps(artifacts), datetime.now(timezone.utc).isoformat()),
+        )
+
+    def approve_closure(self, tab, inventory, evidence):
+        review_id = str(uuid.uuid4())
+        self.conn.execute(
+            "INSERT INTO closure_reviews VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (review_id, datetime.now(timezone.utc).isoformat(), tab["url"], tab["title"],
+             json.dumps(inventory), json.dumps(evidence), "approved; outcome unknown"),
+        )
+        self.commit()  # Persist the exact approval before asking Safari.
+        return review_id
+
+    def finish_closure(self, review_id, outcome):
+        self.conn.execute("UPDATE closure_reviews SET outcome = ? WHERE id = ?", (outcome, review_id))
+        self.commit()
 
     # -- guesses / decisions (learning) ------------------------------------
 
@@ -180,11 +221,12 @@ def route_batch(groups, categories, tcfg, throttle_ms: int, ledger, now, learn: 
             continue
         sends = categories[cat].get("send", [])
         live = list(items)
+        artifacts = {id(it): [] for it in live}
         for it in live:
             # "looks-like:" only explains a check line; it is not a real tag.
             it.tags = [t for t in it.tags if not t.startswith(LOOKS_LIKE)]
 
-        for d in (d for d in sends if d["type"] == "goodlinks"):
+        for index, d in ((i, d) for i, d in enumerate(sends) if d["type"] == "goodlinks"):
             if gl_ok is None:
                 gl_ok = core.goodlinks_available()
             if not gl_ok:
@@ -196,16 +238,28 @@ def route_batch(groups, categories, tcfg, throttle_ms: int, ledger, now, learn: 
                 r = core.save_goodlinks(core.clean_url(it.url), it.tags if d.get("tags", True) else [], throttle_ms)
                 if r is True:
                     kept.append(it)
+                    artifacts[id(it)].append({"index": index, "spec": d, "request_accepted": True})
                 else:
                     res["failed"].append((it, f"GoodLinks: {r}"))
             live = kept
 
-        for d in (d for d in sends if d["type"] == "group_list"):
+        for index, d in ((i, d) for i, d in enumerate(sends) if d["type"] == "group_list"):
             if not live:
                 break
             live = _write_group_notes(d, live, gmap, vault, date, res)
+            verifier = FileVerifier()
+            kept = []
+            for it in live:
+                path = dest.resolve_path(gmap.note_for(it.tags)[1], vault)
+                evidence = verifier.check(d["type"], path, it.url)
+                if evidence["verified"]:
+                    artifacts[id(it)].append({"index": index, "spec": d, "path": os.path.abspath(path)})
+                    kept.append(it)
+                else:
+                    res["failed"].append((it, evidence["reason"]))
+            live = kept
 
-        for d in (d for d in sends if d["type"] not in ("goodlinks", "group_list")):
+        for index, d in ((i, d) for i, d in enumerate(sends) if d["type"] not in ("goodlinks", "group_list")):
             if not live:
                 break
             try:
@@ -217,12 +271,23 @@ def route_batch(groups, categories, tcfg, throttle_ms: int, ledger, now, learn: 
                     path = dest.write_safari_bookmarks(d, live, stamp)
                 if path not in res["written"]:
                     res["written"].append(path)
+                verifier = FileVerifier()
+                kept = []
+                for it in live:
+                    evidence = verifier.check(d["type"], path, it.url)
+                    if evidence["verified"]:
+                        artifacts[id(it)].append({"index": index, "spec": d, "path": os.path.abspath(path)})
+                        kept.append(it)
+                    else:
+                        res["failed"].append((it, evidence["reason"]))
+                live = kept
             except OSError as e:
                 res["failed"].extend((it, f"{dest.describe(d)}: {e}") for it in live)
                 live = []
 
         for it in live:
             ledger.record(it.url, it.title, cat)
+            ledger.record_artifacts(it.url, cat, artifacts[id(it)])
             if learn:
                 ledger.record_decision(it.url, cat)
         res["routed"][cat] += len(live)
@@ -263,8 +328,8 @@ def closes_tabs(category: str, categories) -> bool:
 
 
 def tabs_to_close(routed_items, categories, tcfg):
-    """url_keys of routed tabs that should be closed, honouring config."""
-    if not tcfg.get("close_tabs", True):
+    """Exact URLs eligible for a separate interactive closure review."""
+    if not tcfg.get("close_tabs", False):
         return []
     keep = [d.lower() for d in tcfg.get("close_tabs_keep_domains", [])]
     out = []
@@ -274,5 +339,5 @@ def tabs_to_close(routed_items, categories, tcfg):
         host = core.host_of(it.url)
         if any(k in host for k in keep):
             continue
-        out.append(url_key(it.url))
+        out.append(it.url)
     return out
