@@ -87,6 +87,11 @@ class Ledger:
         cur = self.conn.execute("SELECT 1 FROM routed WHERE url_key = ?", (url_key(url),))
         return cur.fetchone() is not None
 
+    def category_of(self, url: str):
+        """The category a URL was routed to, or None if it never was."""
+        row = self.conn.execute("SELECT category FROM routed WHERE url_key = ?", (url_key(url),)).fetchone()
+        return row[0] if row else None
+
     def record(self, url: str, title: str, category: str):
         self.conn.execute(
             "INSERT OR REPLACE INTO routed (url_key, url, title, category, routed_at) VALUES (?, ?, ?, ?, ?)",

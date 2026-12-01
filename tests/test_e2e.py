@@ -229,6 +229,26 @@ class TriageE2E(unittest.TestCase):
             inbox = e.read(e.vault, "media", "Tab media inbox.md")
             self.assertIn("mangaread.org/manga/some-title/chapter-90/", inbox)
 
+    def test_groups_report_lists_only_fully_saved_groups_as_safe(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Env(d, [], groups={
+                "to read": [("Essay", "https://blog.example.com/essay"),
+                            ("Local", "http://localhost:3000/")],   # skip rule: never saved
+                "keebs": [("Board", "https://keebs.example.com/board")],
+            })
+            self.assertEqual(e.run("collect").returncode, 0)
+            r = e.run("groups")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("Safe to delete in Safari (0)", r.stdout)   # nothing applied yet
+
+            self.assertEqual(e.run("apply").returncode, 0)
+            r = e.run("groups", "--tabs")
+            self.assertIn("Safe to delete in Safari (1)", r.stdout)
+            self.assertRegex(r.stdout, r"keebs\s+\(1 tabs\)")
+            # "to read" still has the localhost tab that nothing saved.
+            self.assertRegex(r.stdout, r"to-read\s+1 of 2 saved; 0 held, 1 not in the file")
+            self.assertIn("Local", r.stdout.split("Keep")[1])
+
     def test_missing_source_is_a_warning_not_a_failure(self):
         with tempfile.TemporaryDirectory() as d:
             e = Env(d, WINDOW_TABS)
