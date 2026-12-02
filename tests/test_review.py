@@ -1,8 +1,7 @@
-"""Archive verification, occurrence identity, and fail-closed cleanup policy."""
+"""Archive verification, owner attestation and read-only occurrence review."""
 
 import copy
 import json
-import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -11,7 +10,6 @@ from unittest import mock
 from datetime import datetime
 
 import helpers
-import cleanup
 import core
 import review
 import route
@@ -20,7 +18,6 @@ from triage import Item
 
 A = "https://example.org/page?id=7#A"
 C = "https://example.org/page?id=7#C"
-KEEP = "https://example.org/keep"
 
 
 class ReviewTests(unittest.TestCase):
@@ -101,7 +98,7 @@ class ReviewTests(unittest.TestCase):
             finally:
                 ledger.close()
 
-    def test_media_dedupe_cannot_certify_a_different_fragment(self):
+    def test_media_fragment_variants_are_saved_once_and_do_not_retry(self):
         with tempfile.TemporaryDirectory() as d:
             e = Env(d, [])
             path = Path(e.vault, "media", "Tab media inbox.md")
@@ -110,9 +107,16 @@ class ReviewTests(unittest.TestCase):
             try:
                 result = route.route_batch({"movie": [Item("C", C, "movie")]},
                                            e.config()["categories"], e.config(), 0, ledger, datetime.now(), False)
-                self.assertEqual(result["routed_items"], [])
-                self.assertEqual(len(result["failed"]), 1)
-                self.assertIsNone(ledger.category_of(C))
+                self.assertEqual(result["failed"], [])
+                self.assertEqual(len(result["routed_items"]), 1)
+                self.assertEqual(ledger.category_of(C), "movie")
+                self.assertIn(f"]({A})", path.read_text())
+                self.assertIn(f"]({C})", path.read_text())
+                result = route.route_batch({"movie": [Item("C", C, "movie")]},
+                                           e.config()["categories"], e.config(), 0, ledger, datetime.now(), False)
+                self.assertEqual(result["failed"], [])
+                self.assertEqual(path.read_text().count(f"]({A})"), 1)
+                self.assertEqual(path.read_text().count(f"]({C})"), 1)
             finally:
                 ledger.close()
 
@@ -137,14 +141,14 @@ class ReviewTests(unittest.TestCase):
             self.assertFalse(Path(e.bin, "close.log").exists())
             self.assertFalse(Path(e.bin, "safari-review.log").exists())
 
-    def test_noninteractive_close_flag_fails_before_sending(self):
+    def test_removed_close_flag_is_rejected_before_sending(self):
         with tempfile.TemporaryDirectory() as d:
             e = Env(d, [(1, "A", "https://stackoverflow.com/questions/9/x")])
             self.assertEqual(e.run("collect").returncode, 0)
             before = Path(e.triage).read_bytes()
             result = e.run("apply", "--close-tabs")
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("interactive terminal", result.stderr)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("unrecognized arguments: --close-tabs", result.stderr)
             self.assertEqual(Path(e.triage).read_bytes(), before)
             self.assertFalse(Path(e.open_log).exists())
 
@@ -162,128 +166,82 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(all(not r["eligible_for_review"] for r in rows))
             self.assertIn("2 of 2 archive links verified", e.run("groups").stdout)
 
-
-class ClosureTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.e = Env(self.temp.name, [])
-        self.cfg = self.e.config()
-        self.note = Path(self.e.vault, "Tab inbox.md")
-        self.note.write_text(f"- [A]({A})\n- [C]({C})\n")
-        self.items = [Item("A", A, "note"), Item("C", C, "note")]
-        ledger = route.Ledger(self.cfg["ledger"])
-        for item in self.items:
-            ledger.record(item.url, item.title, item.category)
-            # Archives preserve both variants despite the old ledger key.
-            ledger.record_artifacts(item.url, item.category, [])
-        ledger.close()
-        self.state = {"window_id": 10, "tabs": [{"title": "A", "url": A},
-                                              {"title": "KEEP", "url": KEEP},
-                                              {"title": "C", "url": C}]}
-        self.calls = []
-        self.messages = []
-
-    def runner(self, action, payload=None):
-        self.calls.append((action, copy.deepcopy(payload)))
-        if action == "query":
-            return copy.deepcopy(self.state)
-        self.assertEqual(payload["inventory"], self.state)
-        del self.state["tabs"][payload["index"]]
-        return {"status": "closed", "inventory": copy.deepcopy(self.state)}
-
-    def run_close(self, answers, runner=None, held=()):
-        self.last_result = cleanup.close_reviewed(self.items, self.cfg, helpers.REPO, held_keys=held,
-                                                 ask=answers, say=self.messages.append, runner=runner or self.runner)
-        return self.last_result.closed
-
-    def test_only_explicitly_approved_tab_closes_and_approval_is_recorded(self):
-        answers = iter(["close", "keep"])
-        self.assertEqual(self.run_close(lambda _: next(answers)), 1)
-        self.assertEqual([t["url"] for t in self.state["tabs"]], [KEEP, C])
-        conn = sqlite3.connect(self.cfg["ledger"])
+    def attestation_env(self, d, mixed=False):
+        old, later, other = ("https://example.org/old", "https://example.org/later", "https://example.org/other")
+        e = Env(d, [], groups={"to read": [("Old", old), ("Later", later), ("Other", other)]})
+        cfg = e.config()
+        cfg["categories"]["other-read"] = {"send": [{"type": "goodlinks"}]}
+        if mixed:
+            cfg["categories"]["read"]["send"].append({"type": "list", "file": "Read receipts.md"})
+        cfg["categories"]["read"]["archive_attestation"] = {
+            "by": "owner", "at": "2026-12-01T12:00:00Z",
+            "routed_through": "2026-11-30T23:59:59Z", "note": "I accept these GoodLinks save requests."}
+        e.save_config(cfg)
+        ledger = route.Ledger(cfg["ledger"])
         try:
-            rows = conn.execute("SELECT url, outcome FROM closure_reviews").fetchall()
-        finally:
-            conn.close()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][0], A)
-        self.assertEqual(json.loads(rows[0][1])["status"], "verified_closed")
-
-    def test_keep_stop_and_invalid_answers_do_not_close(self):
-        for answers in (["keep", "stop"], ["yes", "anything"]):
-            choices = iter(answers)
-            self.assertEqual(self.run_close(lambda _: next(choices)), 0)
-        self.assertFalse(any(c[0] == "close" for c in self.calls))
-
-    def test_duplicates_and_last_tab_stay_open(self):
-        self.state["tabs"] = [{"title": "A", "url": A}, {"title": "Duplicate", "url": A}]
-        ask = mock.Mock(side_effect=AssertionError("must not ask"))
-        self.assertEqual(self.run_close(ask), 0)
-        self.state["tabs"] = [{"title": "A", "url": A}]
-        self.assertEqual(self.run_close(ask), 0)
-        ask.assert_not_called()
-
-    def test_missing_archive_or_held_item_stays_open(self):
-        ask = mock.Mock(side_effect=AssertionError("must not ask"))
-        self.assertEqual(self.run_close(ask, held={core.url_key(A)}), 0)
-        self.assertEqual(self.calls, [])
-        self.note.unlink()
-        self.assertEqual(self.run_close(ask), 0)
-        ask.assert_not_called()
-
-    def test_goodlinks_acceptance_never_prompts_for_closure(self):
-        ledger = route.Ledger(self.cfg["ledger"])
-        try:
-            for item in self.items:
-                item.category = "read"
-                ledger.record(item.url, item.title, "read")
-                ledger.record_artifacts(item.url, "read", [])
+            for url, category, at in ((old, "read", "2026-11-29T12:00:00+00:00"),
+                                      (later, "read", "2026-12-01T01:00:00+00:00"),
+                                      (other, "other-read", "2026-11-29T12:00:00+00:00")):
+                ledger.record(url, url, category)
+                ledger.conn.execute("UPDATE routed SET routed_at = ? WHERE url = ?", (at, url))
         finally:
             ledger.close()
-        ask = mock.Mock(side_effect=AssertionError("must not ask"))
-        self.assertEqual(self.run_close(ask), 0)
-        ask.assert_not_called()
+        return e, cfg, old, later, other
 
-    def test_category_and_domain_keep_policies_do_not_query_safari(self):
-        self.cfg["categories"]["note"]["close_tab"] = False
-        ask = mock.Mock(side_effect=AssertionError("must not ask"))
-        self.assertEqual(self.run_close(ask), 0)
-        self.assertEqual(self.calls, [])
-        self.cfg["categories"]["note"]["close_tab"] = True
-        self.cfg["close_tabs_keep_domains"] = ["example.org"]
-        self.assertEqual(self.run_close(ask), 0)
-        self.assertEqual(self.calls, [])
+    def test_owner_attestation_is_separate_bounded_and_read_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, cfg, old, later, other = self.attestation_env(d)
+            before = Path(cfg["ledger"]).read_bytes()
+            result = e.run("review")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = {r["url"]: r for r in json.loads(result.stdout)["items"]}
+            self.assertEqual(rows[old]["status"], "attested")
+            self.assertFalse(rows[old]["archive_verified"])
+            self.assertTrue(rows[old]["archive_attested"])
+            evidence = rows[old]["destinations"][0]
+            self.assertFalse(evidence["verified"])
+            self.assertEqual(evidence["attestation"], cfg["categories"]["read"]["archive_attestation"])
+            self.assertIn("not independently confirmed", evidence["reason"])
+            self.assertEqual(rows[later]["status"], "pending")
+            self.assertEqual(rows[other]["status"], "pending")
+            self.assertIn("0 of 3 archive links verified; 1 attested, 2 pending", e.run("groups").stdout)
+            self.assertEqual(Path(cfg["ledger"]).read_bytes(), before)
+            self.assertFalse(Path(e.open_log).exists())
 
-    def test_destination_changed_during_approval_stops(self):
-        def answer(_):
-            self.note.unlink()
-            return "close"
-        self.assertEqual(self.run_close(answer), 0)
-        self.assertTrue(self.last_result.incomplete)
-        self.assertEqual([c[0] for c in self.calls], ["query"])
+    def test_attestation_cannot_replace_missing_file_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, cfg, old, _, _ = self.attestation_env(d, mixed=True)
+            rows = {r["url"]: r for r in json.loads(e.run("review").stdout)["items"]}
+            self.assertTrue(rows[old]["destinations"][0].get("attested", False))
+            self.assertEqual(rows[old]["status"], "pending")
+            self.assertFalse(rows[old]["archive_attested"])
+            Path(e.vault, "Read receipts.md").write_text(f"- [Old]({old})\n")
+            rows = {r["url"]: r for r in json.loads(e.run("review").stdout)["items"]}
+            self.assertEqual(rows[old]["status"], "attested")
+            self.assertFalse(rows[old]["archive_verified"])
 
-    def test_changed_or_uncertain_result_stops_without_next_close(self):
-        for status in ("changed", "uncertain"):
-            self.calls = []
-            def runner(action, payload=None):
-                self.calls.append(action)
-                return self.state if action == "query" else {"status": status}
-            self.assertEqual(self.run_close(lambda _: "close", runner), 0)
-            self.assertTrue(self.last_result.incomplete)
-            self.assertEqual(self.calls, ["query", "close"])
+    def test_invalid_attestation_stays_pending_with_reason(self):
+        with tempfile.TemporaryDirectory() as d:
+            e, cfg, old, _, _ = self.attestation_env(d)
+            for field, value in (("by", ""), ("note", ""), ("at", "not-a-date"),
+                                 ("routed_through", "2026-12-02T00:00:00Z")):
+                with self.subTest(field=field):
+                    changed = copy.deepcopy(cfg)
+                    changed["categories"]["read"]["archive_attestation"][field] = value
+                    e.save_config(changed)
+                    result = e.run("review")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows = {r["url"]: r for r in json.loads(result.stdout)["items"]}
+                    self.assertEqual(rows[old]["status"], "pending")
+                    self.assertIn("Invalid owner attestation", rows[old]["destinations"][0]["reason"])
 
-    def test_timeout_is_not_retried_and_audit_keeps_unknown_outcome(self):
-        def runner(action, payload=None):
-            self.calls.append(action)
-            if action == "query":
-                return self.state
-            raise cleanup.SafariError("timeout")
-        self.assertEqual(self.run_close(lambda _: "close", runner), 0)
-        self.assertEqual(self.calls, ["query", "close"])
-        conn = sqlite3.connect(self.cfg["ledger"])
-        try:
-            self.assertEqual(conn.execute("SELECT outcome FROM closure_reviews").fetchone()[0],
-                             "approved; outcome unknown")
-        finally:
-            conn.close()
+    def test_groups_explains_verification_after_media_inbox_is_cleared(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Env(d, [], groups={"Test": [("Movie", "https://www.imdb.com/title/tt1/")]})
+            self.assertEqual(e.run("collect").returncode, 0)
+            self.assertEqual(e.run("apply").returncode, 0)
+            Path(e.vault, "media", "Tab media inbox.md").write_text("## MOVIES\n")
+            result = e.run("groups")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0 of 1 archive links verified", result.stdout)
+            self.assertIn("Clearing media inbox lines after enrich makes those tabs pending again", result.stdout)

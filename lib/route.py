@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import uuid
 from datetime import datetime, timezone
 
 import core
@@ -41,7 +40,6 @@ class Ledger:
                  how many no rule could place. Feeds `status` advice.
       archives   exact source URLs and destination artifact paths. These
                  are evidence locations, rechecked instead of trusted.
-      closure_reviews  exact per-tab approvals and observed outcomes.
     """
 
     def __init__(self, path: str):
@@ -92,15 +90,6 @@ class Ledger:
                 artifacts TEXT NOT NULL,
                 recorded_at TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS closure_reviews (
-                id TEXT PRIMARY KEY,
-                approved_at TEXT NOT NULL,
-                url TEXT NOT NULL,
-                title TEXT NOT NULL,
-                inventory TEXT NOT NULL,
-                evidence TEXT NOT NULL,
-                outcome TEXT NOT NULL
-            );
             """
         )
 
@@ -124,20 +113,6 @@ class Ledger:
             "INSERT OR REPLACE INTO archives (url, category, artifacts, recorded_at) VALUES (?, ?, ?, ?)",
             (url, category, json.dumps(artifacts), datetime.now(timezone.utc).isoformat()),
         )
-
-    def approve_closure(self, tab, inventory, evidence):
-        review_id = str(uuid.uuid4())
-        self.conn.execute(
-            "INSERT INTO closure_reviews VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (review_id, datetime.now(timezone.utc).isoformat(), tab["url"], tab["title"],
-             json.dumps(inventory), json.dumps(evidence), "approved; outcome unknown"),
-        )
-        self.commit()  # Persist the exact approval before asking Safari.
-        return review_id
-
-    def finish_closure(self, review_id, outcome):
-        self.conn.execute("UPDATE closure_reviews SET outcome = ? WHERE id = ?", (outcome, review_id))
-        self.commit()
 
     # -- guesses / decisions (learning) ------------------------------------
 
@@ -328,7 +303,7 @@ def closes_tabs(category: str, categories) -> bool:
 
 
 def tabs_to_close(routed_items, categories, tcfg):
-    """Exact URLs eligible for a separate interactive closure review."""
+    """url_keys of routed tabs that should be closed, honouring config."""
     if not tcfg.get("close_tabs", False):
         return []
     keep = [d.lower() for d in tcfg.get("close_tabs_keep_domains", [])]
@@ -339,5 +314,5 @@ def tabs_to_close(routed_items, categories, tcfg):
         host = core.host_of(it.url)
         if any(k in host for k in keep):
             continue
-        out.append(it.url)
+        out.append(url_key(it.url))
     return out

@@ -45,13 +45,14 @@ def install_fakes(bin_dir: str, window_tabs, open_log=None):
     with open(os.path.join(data_dir, "all_windows.txt"), "w") as f:
         f.write(all_windows)
 
+    # close_tabs: log each URL key on its own line, print how many.
     # -e (notify.py's display notification): log the title and message.
     write_exe(os.path.join(bin_dir, "osascript"), textwrap.dedent(f"""\
         #!/bin/sh
         case "$1" in
           *export_all_windows.applescript) cat "{data_dir}/all_windows.txt"; echo ;;
           *select_tab_group.applescript) exit 0 ;;
-          -l) echo "$@" >> "{bin_dir}/safari-review.log"; exit 1 ;;
+          *close_tabs.applescript) shift; for k in "$@"; do echo "$k" >> "{bin_dir}/close.log"; done; echo $# ;;
           -e) shift 6; echo "$1 | $2" >> "{bin_dir}/notify.log" ;;
           *) echo "fake osascript: unexpected $1" >&2; exit 1 ;;
         esac

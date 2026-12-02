@@ -31,7 +31,7 @@ class _Bookmarks(HTMLParser):
 
 
 class FileVerifier:
-    """Cache file reads within one review, never across separate approvals."""
+    """Cache file reads within one review, never across separate runs."""
 
     def __init__(self):
         self.files = {}
@@ -39,7 +39,7 @@ class FileVerifier:
     def check(self, kind, path, url):
         path = os.path.abspath(os.path.expanduser(path))
         evidence = {"type": kind, "path": path, "saved_url": core.clean_url(url),
-                    "verified": False, "checked_at": timestamp()}
+                    "verified": False, "attested": False, "checked_at": timestamp()}
         try:
             cache_key = (kind, path)
             if cache_key not in self.files:
@@ -64,8 +64,17 @@ class FileVerifier:
 
 
 def pending(kind, url, reason):
-    return {"type": kind, "saved_url": core.clean_url(url), "verified": False,
+    return {"type": kind, "saved_url": core.clean_url(url), "verified": False, "attested": False,
             "checked_at": timestamp(), "reason": reason}
+
+
+def _aware_time(value):
+    if not isinstance(value, str):
+        raise ValueError("timestamp must be an ISO 8601 string with timezone")
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if result.tzinfo is None:
+        raise ValueError("timestamp needs a timezone")
+    return result
 
 
 class ArchiveVerifier:
@@ -76,11 +85,13 @@ class ArchiveVerifier:
         self.files = FileVerifier()
         self.conn = None
         self.has_archives = False
+        self.has_routed_at = False
         path = Path(cfg["ledger"]).expanduser()
         if path.exists():
             self.conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
             self.has_archives = self.conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archives'").fetchone() is not None
+            self.has_routed_at = any(r[1] == "routed_at" for r in self.conn.execute("PRAGMA table_info(routed)"))
 
     def close(self):
         if self.conn:
@@ -88,19 +99,49 @@ class ArchiveVerifier:
 
     def lookup(self, url):
         if self.conn is None:
-            return None, []
+            return None, [], None
         if self.has_archives:
             row = self.conn.execute(
-                "SELECT category, artifacts FROM archives WHERE url = ?", (url,)).fetchone()
+                "SELECT category, artifacts, recorded_at FROM archives WHERE url = ?", (url,)).fetchone()
             if row:
-                return row[0], json.loads(row[1])
+                return row[0], json.loads(row[1]), row[2]
         # Deliberately do not use url_key: a fragment variant is a different
         # cleanup target even though collection historically deduplicated it.
-        row = self.conn.execute("SELECT category FROM routed WHERE url = ?", (url,)).fetchone()
-        return (row[0], []) if row else (None, [])
+        at = "routed_at" if self.has_routed_at else "NULL"
+        row = self.conn.execute(f"SELECT category, {at} FROM routed WHERE url = ?", (url,)).fetchone()
+        return (row[0], [], row[1]) if row else (None, [], None)
+
+    def goodlinks_evidence(self, category, url, routed_at):
+        evidence = pending("goodlinks", url, "GoodLinks request acceptance does not confirm storage")
+        attestation = self.cfg["categories"][category].get("archive_attestation")
+        if attestation is None:
+            return evidence
+        try:
+            if not isinstance(attestation, dict) or any(
+                    not isinstance(attestation.get(k), str) or not attestation[k].strip()
+                    for k in ("by", "note")):
+                raise ValueError("by and note are required")
+            at = _aware_time(attestation.get("at"))
+            cutoff = _aware_time(attestation.get("routed_through"))
+            if cutoff > at:
+                raise ValueError("routing cutoff must not follow the attestation timestamp")
+        except ValueError as e:
+            evidence["reason"] = f"Invalid owner attestation: {e}"
+            return evidence
+        try:
+            routed = _aware_time(routed_at)
+        except ValueError:
+            evidence["reason"] = "Routing time unknown; owner attestation cannot cover this request"
+            return evidence
+        if routed <= cutoff:
+            evidence.update(attested=True, attestation=dict(attestation),
+                            reason="Owner attested; GoodLinks storage was not independently confirmed")
+        else:
+            evidence["reason"] = "Routing request is newer than the owner attestation cutoff"
+        return evidence
 
     def check(self, url, tags=()):
-        category, artifacts = self.lookup(url)
+        category, artifacts, routed_at = self.lookup(url)
         sends = self.cfg["categories"].get(category, {}).get("send", [])
         if category == "skip" or not sends:
             return category, [pending("none", url, "No archived destination for this exact URL")]
@@ -109,7 +150,7 @@ class ArchiveVerifier:
             kind = spec["type"]
             artifact = next((a for a in artifacts if a.get("index") == i and a.get("spec") == spec), None)
             if kind == "goodlinks":
-                evidence.append(pending(kind, url, "GoodLinks request acceptance does not confirm storage"))
+                evidence.append(self.goodlinks_evidence(category, url, routed_at))
                 continue
             path = artifact.get("path") if artifact else None
             if not path and kind in ("list", "media_list"):
@@ -136,15 +177,16 @@ def build_manifest(records, cfg, snapshot, held_keys=()):
             url = record["url"]
             category, evidence = verifier.check(url, [record["source"]])
             verified = bool(evidence) and all(e["verified"] for e in evidence)
+            attested = bool(evidence) and not verified and all(e["verified"] or e["attested"] for e in evidence)
             held = core.url_key(url) in held_keys
             excluded = rules.should_skip(url) or category == "skip"
             policy = cfg["categories"].get(category, {}).get("close_tab", category != "skip")
             kept_domain = any(d.lower() in core.host_of(url) for d in cfg.get("close_tabs_keep_domains", []))
             items.append({"occurrence_id": f"{manifest_id}:{index}", "ordinal": index,
                           "source": record["source"], "title": record["title"], "url": url,
-                          "category": category, "archive_verified": verified,
-                          "status": "held" if held else "skipped" if excluded else "verified" if verified else "pending",
-                          "eligible_for_review": verified and not held and not excluded and bool(policy) and not kept_domain,
+                          "category": category, "archive_verified": verified, "archive_attested": attested,
+                          "status": "held" if held else "skipped" if excluded else "verified" if verified else "attested" if attested else "pending",
+                          "eligible_for_review": (verified or attested) and not held and not excluded and bool(policy) and not kept_domain,
                           "destinations": evidence, "live_target": None, "closure_approved": False})
     finally:
         verifier.close()

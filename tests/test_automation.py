@@ -227,7 +227,7 @@ class RouteAutomationTests(unittest.TestCase):
                  Item("c", "https://keep.me/y", "note"), Item("d", "https://d.com/F_(1)", "bookmark")]
         cats = {"read": {}, "note": {}, "bookmark": {}, "skip": {}, "movie": {"close_tab": False}}
         cfg = {"close_tabs": True, "close_tabs_keep_domains": ["keep.me"]}
-        self.assertEqual(route.tabs_to_close(items, cats, cfg), ["https://a.com/x#frag", "https://d.com/F_(1)"])
+        self.assertEqual(route.tabs_to_close(items, cats, cfg), ["https://a.com/x", "https://d.com/F_%281%29"])
         self.assertEqual(route.tabs_to_close(items, cats, {"close_tabs": False}), [])
         # Per-category close_tab: movie set to keep tabs open.
         self.assertEqual(route.tabs_to_close([Item("m", "https://imdb.com/title/tt1/", "movie")], cats, cfg), [])

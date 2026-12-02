@@ -42,7 +42,6 @@ REPO_DIR = os.path.dirname(os.path.dirname(SCRIPT))
 sys.path.insert(0, os.path.join(REPO_DIR, "lib"))
 
 import collect  # noqa: E402
-import cleanup  # noqa: E402
 import core  # noqa: E402
 import destinations  # noqa: E402
 import enrich  # noqa: E402
@@ -84,8 +83,7 @@ DEFAULTS = {
     "bookmark_bare_domains": True,
     # Let `auto` send tabs matched by rules marked "auto": true.
     "auto_route": True,
-    # Legacy setting: no longer authorizes closure. apply --close-tabs also
-    # requires an interactive decision for every verified live target.
+    # Legacy setting: no command in this version closes tabs.
     "close_tabs": False,
     "close_tabs_keep_domains": [],
     # Learn from what you move by hand.
@@ -234,13 +232,6 @@ def make_classifier(tcfg, ledger):
     lc = tcfg["learn"]
     learned = learn.learned_rules(ledger.conn, lc["min_count"], lc["min_share"]) if lc.get("enabled", True) else []
     return Classifier(tcfg, category_names(tcfg), learned), learned
-
-
-def close_tabs(items, tcfg, approved=False, held_keys=()):
-    """No config flag or scheduled run can authorize unattended closure."""
-    if not approved:
-        return cleanup.ClosureResult()
-    return cleanup.close_reviewed(items, tcfg, REPO_DIR, held_keys=held_keys, say=warn)
 
 
 # ---------------------------------------------------------------------------
@@ -480,9 +471,6 @@ def _collect(args, tcfg, path, auto):
 
 def cmd_apply(args):
     tcfg = load_config(args.rules)
-    if args.close_tabs and not args.dry_run and not sys.stdin.isatty():
-        warn("Error: --close-tabs requires an interactive terminal and per-tab approval.")
-        return 1
     path = os.path.expanduser(args.file or tcfg["triage_file"])
     if not os.path.exists(path):
         warn(f"Error: no triage file at {path}. Run `tab-triage collect` first.")
@@ -556,8 +544,6 @@ def _apply(args, tcfg, path):
     failed = res["failed"]
     remaining = groups[UNSORTED] + groups[CHECK] + [it for it, _ in failed] + deferred
     write_triage(path, remaining, "pending" if (failed or deferred) else "applied", tcfg, note=" (after apply)")
-    closure = close_tabs(res["routed_items"], tcfg, approved=args.close_tabs,
-                         held_keys={core.url_key(it.url) for it in remaining})
 
     warn("")
     warn("=== Apply Report ===")
@@ -568,7 +554,7 @@ def _apply(args, tcfg, path):
     warn(f"{'unsorted:':{width}} {len(groups[UNSORTED])} kept for next time")
     if groups[CHECK]:
         warn(f"{'check:':{width}} {len(groups[CHECK])} still held (Tab Group and URL disagree)")
-    warn(f"{'closed:':{width}} {closure.closed} tabs (verified)")
+    warn(f"{'closed:':{width}} 0 tabs")
     if any(d["type"] == "goodlinks" for d in used):
         warn("GoodLinks requests need independent storage confirmation; use review for archive evidence.")
     if deferred:
@@ -584,11 +570,11 @@ def _apply(args, tcfg, path):
             warn(f"  {it.url}")
             warn(f"    {it.title[:60]}  [{why}]")
     total = sum(len(groups[c]) for c in names)
-    status = "PARTIAL_FAILURE" if failed else "CLEANUP_INCOMPLETE" if closure.incomplete else "OK"
+    status = "PARTIAL_FAILURE" if failed else "OK"
     warn("")
     warn(f"Done. total={total} routed={sum(res['routed'].values())} held={len(groups[UNSORTED]) + len(groups[CHECK])} "
          f"deferred={len(deferred)} failed={len(failed)} status={status}")
-    return 2 if failed or closure.incomplete else 0
+    return 2 if failed else 0
 
 
 # ---------------------------------------------------------------------------
@@ -716,7 +702,8 @@ def cmd_review(args):
         warn(f"review: {e}")
         return 1
     verified = sum(it["archive_verified"] for it in manifest["items"])
-    warn(f"Review: {len(manifest['items'])} tab occurrences; {verified} with verified archive links. No closures approved.")
+    attested = sum(it["archive_attested"] for it in manifest["items"])
+    warn(f"Review: {len(manifest['items'])} tab occurrences; {verified} verified, {attested} owner-attested. No closures approved.")
     return 0
 
 
@@ -729,18 +716,21 @@ def cmd_groups(args):
         return 1
     prefix = core.norm_tag(tcfg.get("group_tag_format", "tg/{group}").split("{group}", 1)[0])
     rep = groups.group_report(manifest["items"], prefix)
-    safe = [g for g in rep if not g["keep"]]
-    print(f"Ready for live review ({len(safe)}): archive links verified, no held items")
-    for g in safe:
-        print(f"  {g['group']}  ({g['total']} tabs)")
-    print(f"\nKeep ({len(rep) - len(safe)}): pending evidence, held items, or keep policy")
+    ready = [g for g in rep if not g["keep"]]
+    print(f"Ready for live review ({len(ready)}): verified or owner-attested evidence, no held items")
+    for g in ready:
+        print(f"  {g['group']}  ({g['total']} tabs): {g['saved']} verified, {g['attested']} attested")
+    print(f"\nKeep ({len(rep) - len(ready)}): pending evidence, held items, or keep policy")
     for g in rep:
         if g["keep"]:
-            print(f"  {g['group']}  {g['saved']} of {g['total']} archive links verified; {g['held']} held")
+            print(f"  {g['group']}  {g['saved']} of {g['total']} archive links verified; "
+                  f"{g['attested']} attested, {g['open']} pending; {g['held']} held")
             if args.tabs:
                 for t in g["keep"]:
                     print(f"      {t[:90]}")
     print("\nSnapshot only. Refresh it and reconcile live tabs. No group is approved for deletion.")
+    print("Verification checks links currently present in destination files. "
+          "Clearing media inbox lines after enrich makes those tabs pending again; enriched notes are not checked.")
     return 0
 
 
@@ -888,7 +878,6 @@ def main(argv=None):
     a = sub.add_parser("apply", help="route each section and learn from your moves; keep tabs open by default")
     a.add_argument("--dry-run", action="store_true", help="print the routing; write nothing")
     a.add_argument("--force", action="store_true", help="apply a file already marked applied")
-    a.add_argument("--close-tabs", action="store_true", help="interactively review verified live tabs for individual closure")
     a.add_argument("--limit", type=int, metavar="N",
                    help="route at most N lines now; the rest stay in the file for the next apply")
     a.add_argument("--throttle", type=int, help="ms between GoodLinks saves (default: throttle_ms)")

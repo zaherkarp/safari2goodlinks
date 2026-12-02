@@ -1,6 +1,6 @@
 # tab-triage
 
-Get piled-up Safari tabs out and sorted into the places they belong. Tabs come from every window on your Mac, from your Tab Groups, and from your iPhone and iPad. Each tab gets a guessed category. You correct the guesses in a markdown file, and each tab is then sent to its category's destinations. Tabs stay open unless you explicitly review and approve their closure.
+Get piled-up Safari tabs out and sorted into the places they belong. Tabs come from every window on your Mac, from your Tab Groups, and from your iPhone and iPad. Each tab gets a guessed category. You correct the guesses in a markdown file, and each tab is then sent to its category's destinations. Tabs stay open; cleanup is manual in Safari.
 
 Categories are yours to define. The starting config has:
 
@@ -89,43 +89,65 @@ Running `collect` again before `apply` adds only the new tabs and leaves your ed
 `review` reads the configured Tab Group database snapshot and checks existing
 destinations without sending links or changing the ledger. Its JSON preserves
 every occurrence and full original URL, including query strings and fragments.
-Each row has a manifest-local occurrence ID, destination evidence, and a pending
-or verified state. These IDs do not address live tabs. No manifest approves a
+Each row has a manifest-local occurrence ID, destination evidence, and a pending,
+verified or attested state. These IDs do not address live tabs. No manifest approves a
 closure. Without `--output`, JSON goes to stdout; an output path must be new.
 
 File destinations are checked for the exact saved link after writing and again
-during review. Evidence names the file, saved URL, check time, and file hash.
+during review. Media deduplication keeps different fragments as separate links;
+rerouting the same full saved URL does not add another line. Evidence names the
+file, saved URL, check time, and file hash.
 Tracking parameters removed by the configured writer remain present in the
 manifest's original URL. A verified bookmarks HTML file is an archive artifact;
 it does not confirm import into Safari. A verified note link does not preserve
 unsaved page state.
 
-GoodLinks URL-scheme requests remain pending because macOS accepting the request
-does not confirm that GoodLinks stored it. Existing ledger rows are preserved;
-legacy note destinations can be verified from their current files. Legacy
-bookmark exports without a recorded artifact path remain pending. Nothing
-inherits verification from a fragment-stripped URL match.
+Verification describes links present in a destination file right now. Clearing
+media inbox lines after `enrich` makes those tabs pending again. Review does not
+follow the enriched output notes or preserve permanent verification receipts.
+`groups` prints this limitation.
+
+GoodLinks URL-scheme acceptance does not confirm storage, so those requests are
+pending by default. The smallest owner override is an explicit category
+`archive_attestation` in the rules file, for example:
+
+```json
+"read": {
+  "send": [{"type": "goodlinks"}],
+  "archive_attestation": {
+    "by": "owner",
+    "at": "2026-12-01T12:00:00Z",
+    "routed_through": "2026-11-30T23:59:59Z",
+    "note": "I accept the GoodLinks requests in this batch."
+  }
+}
+```
+
+Only set this after the owner chooses to accept the specified requests. It
+applies to GoodLinks destinations for known exact-URL routing records in that
+category at or before `routed_through`. Later requests, unknown routing times
+and other categories stay pending. Both timestamps need a timezone; the cutoff
+cannot follow `at`. Invalid records stay pending with a reason.
+
+This records the owner's acceptance, not confirmed GoodLinks storage. Manifest
+destinations include the attestation record with `attested: true` and
+`verified: false`. A row is `attested` only when every destination is verified
+or attested and at least one needs attestation. `archive_attested` and
+`archive_verified` are separate, mutually exclusive flags; `groups` lists their
+counts separately. Missing file evidence cannot be replaced by an attestation.
+Updating the cutoff is a new owner decision. No real attestation is enabled by
+default.
+
+Existing ledger rows are preserved; legacy note destinations can be verified
+from their current files. Legacy bookmark exports without a recorded artifact
+path remain pending. Nothing inherits verification from a fragment-stripped
+URL match.
 
 Ordinary `apply` and scheduled `auto` never close tabs, even with an old
-`"close_tabs": true` setting. To opt in for the current apply batch, run
-`./bin/tab-triage apply --close-tabs` in an interactive terminal. This reviews
-only the front Safari window, displays its full inventory and each candidate's
-saved destination, and requires typing `close` separately for each tab. Confirm
-that it has no unsaved work; any other response keeps it, and `stop` ends review.
-Categories with `close_tab: false` and kept domains still stay open.
-
-The review rechecks destinations after approval, compares the entire ordered
-window inventory immediately before each close, and verifies what disappeared.
-Duplicate URLs, held items and the last tab stay open for manual review.
-Approvals and outcomes are recorded in the ledger's `closure_reviews` table;
-an interrupted operation retains an unknown outcome. A changed inventory,
-timeout or uncertain result stops the run without retrying a stale index.
-
-The Safari bridge has no verified-live disposable-tab result yet. Test it with
-harmless tabs before a real batch. Safari has no atomic compare-and-close API;
-keep other devices and group changes idle during that test. `groups` reports
-archive evidence from the snapshot, never permission to delete a live group.
-Group deletion remains a manual Safari action. The acceptance contract is in
+`"close_tabs": true` setting. There is no closing command in this version.
+`groups` reports snapshot evidence, never permission to delete a live group.
+Closure code requires a separate PR after a disposable three-tab runtime test.
+The acceptance contract is in
 [`docs/cleanup-acceptance.md`](docs/cleanup-acceptance.md).
 
 ## Categories and destinations
@@ -157,7 +179,7 @@ Notes on destinations:
 - Writers only add lines. They never rewrite what is already in a note.
 - A missing folder inside the vault is created. A missing vault is an error, because it usually means `vault_path` is wrong.
 - A category with several destinations counts a tab as sent only if all of them succeed.
-- `"close_tab": false` keeps a category's tabs open. `skip` defaults to this, since skipped tabs are things like webmail.
+- `"close_tab": false` keeps a category out of review readiness. All routing commands leave tabs open. `skip` defaults to this policy.
 - `skip` always exists, even if the config leaves it out.
 - `unsorted` and `check` are reserved.
 
@@ -369,8 +391,8 @@ Each database is copied to a temporary folder before it is read, so Safari's own
 
 Two limits on closing tabs:
 
-- Explicit per-tab closure reviews only the front window on this Mac. Tabs on other devices and in unopened Tab Groups stay put.
-- I don't know whether AppleScript can close pinned tabs. If yours must never close, list their domains in `close_tabs_keep_domains`.
+- Review uses snapshot evidence and supplies no live tab identity or closure approval.
+- Categories with `close_tab: false` and domains in `close_tabs_keep_domains` stay out of review readiness.
 
 **Unverified:** Apple does not document either database. The readers check for the tables and columns they expect. If Safari has changed them, the reader prints the schema it found and skips that source. To see the real schemas:
 
@@ -393,7 +415,7 @@ Every key in `config/rules.json` is optional. A file with only `category_rules` 
 | `group_tag_format` | `"tg/{group}"`. Tag added to tabs from a Tab Group |
 | `bookmark_bare_domains` | `true` |
 | `auto_route` | `true` |
-| `close_tabs` | `false`. Legacy setting; closure requires interactive `apply --close-tabs` |
+| `close_tabs` | `false`. Legacy setting; this version has no closing command |
 | `close_tabs_keep_domains` | `[]` |
 | `learn` | `{"enabled": true, "min_count": 3, "min_share": 0.8}` |
 | `page_hints` | `"off"`. Or `"unsorted"`, `"all"` |
@@ -427,7 +449,6 @@ bin/tab-triage                        the command
 lib/core.py                           URLs, tags, markdown escaping, GoodLinks save
 lib/collect.py                        windows, Tab Groups and iCloud Tabs readers
 lib/review.py                         read-only archive evidence and occurrence-preserving manifests
-lib/cleanup.py                        opt-in live review and per-tab approvals
 lib/classify.py                       rules -> guessed category
 lib/destinations.py                   destination types and config checks
 lib/groups.py                         Tab Group mapping and the check section
@@ -436,15 +457,9 @@ lib/triage.py                         triage file render and parse
 lib/learn.py                          learned rules and sorting statistics
 lib/hints.py                          page labels
 lib/schedule.py, lib/notify.py        launchd job and notification
-scripts/export_all_windows.applescript, select_tab_group.applescript, review_tabs.js
+scripts/export_all_windows.applescript, select_tab_group.applescript
 config/rules.json                     categories, rules and settings
 tests/                                python3 -m unittest discover -s tests
 ```
 
 The tests replace `osascript`, `open` and `launchctl` with fakes, and serve test pages from a local web server. They run on Linux and macOS, and never touch Safari, GoodLinks or the internet.
-
-When Node.js is available, `node tests/test_safari_bridge.js` also exercises the
-actual JavaScript bridge against a simulated application: fragment-specific
-closure, duplicate and last-tab holds, navigation, title changes, reordered
-tabs, window changes and uncertain outcomes. This does not validate Safari's
-runtime behavior.

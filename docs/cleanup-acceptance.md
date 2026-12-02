@@ -1,36 +1,36 @@
-# Verified cleanup acceptance contract
+# Archive evidence and read-only review acceptance contract
 
-Accepted scope, 2026-12-01: make closure opt-in, verify saved destinations,
-and export a review manifest without merging tab occurrences.
+Revised scope, 2026-12-01: verify destination links, record evidence locations
+in `archives`, and export a read-only manifest without merging occurrences.
 
-- Ordinary `apply` and scheduled `auto` leave every tab open, including when
-  an older rules file enables `close_tabs`. Closing requires interactive
-  `apply --close-tabs` and a separate approval for each eligible live tab.
-- A routed ledger entry alone never proves an archive exists. File
-  destinations must contain the expected saved URL when written and again
-  when reviewed. GoodLinks URL-scheme acceptance remains unverified.
-- Existing ledger data stays intact. Read-only review does not create or
-  migrate the ledger, send links, or edit destination files.
-- The JSON review manifest preserves full source URLs, query strings,
-  fragments, and separate occurrences, with a unique manifest-local ID per
-  occurrence. It records evidence and pending reasons. Snapshot rows never
-  contain a live target or permission to close.
-- Opt-in closure considers only the front Safari window. Before each close,
-  recheck the destination, full ordered window inventory, target URL and
-  title, and window ID. Duplicate URLs, held items, and the last tab stay
-  open. Require the user to confirm that the exact tab has no unsaved work.
-- Verify the resulting inventory. Stop on changed state, cancellation,
-  timeout, or uncertain results; never retry a stale index. Safari does not
-  expose an atomic compare-and-close operation, so concurrent changes still
-  require a disposable-tab runtime test before real cleanup.
-- Group reports describe verified archive links and pending work; they do
-  not certify that a live group is safe to delete. Group deletion stays manual.
+- `close_tabs` defaults to false. Ordinary `apply` and scheduled `auto` leave
+  every tab open, including with an older `close_tabs: true` setting. This
+  PR contains no closing command, Safari bridge or `closure_reviews` table.
+  The old URL-only bulk closer stays deleted.
+- A routing entry does not prove storage. File destinations must contain
+  each exact saved URL after writing and at review time. Media deduplication
+  preserves different fragments; rerouting an identical full saved URL does
+  not add another line or enter a failure/retry loop.
+- GoodLinks acceptance remains unverified. An owner may explicitly record
+  a category `archive_attestation` with author, timestamp, routing cutoff
+  and explanation. Only known exact-URL requests at or before that cutoff
+  qualify. Invalid or absent attestations, unknown routing times and later
+  requests remain pending. No real attestation is set by this implementation.
+- The manifest and `groups` distinguish `verified`, `attested` and pending
+  evidence. Attestation never becomes storage confirmation and cannot
+  replace missing file evidence in a category with several destinations.
+- Verification means a link exists in the destination file now. Clearing
+  media inbox lines after `enrich` makes those tabs pending again. Enriched
+  output notes are not checked. State this in README and `groups` output.
+- Existing ledger data stays intact. `review` and `groups` neither create
+  nor migrate the ledger, send links, edit destinations or control Safari.
+- Preserve full URLs, query strings, fragments and every snapshot occurrence,
+  with a distinct manifest-local ID. Neither a manifest nor a group report
+  approves deletion or supplies a live tab identity.
 
-Validation must cover legacy ledgers, default and scheduled runs, missing
-or changed file evidence, GoodLinks requests, fragment differences, duplicate
-occurrences, per-tab approval, stale inventory and uncertain closure. Existing
-tests must still pass. Do not close real tabs while implementing this change.
+Run `python3 -m unittest discover -s tests`. Demonstrate that each new
+regression test fails without its change, then passes with the revision.
+Use only Python stdlib. Do not close tabs or merge the PR.
 
-A temporary Safari extension and its disposable three-tab runtime test follow
-this change. This PR does not install an extension or claim verified-live
-Safari behavior.
+Any closure implementation follows a disposable three-tab runtime test in a
+separate PR. Live Safari and GoodLinks storage remain unverified here.
