@@ -80,12 +80,17 @@ def _aware_time(value):
 class ArchiveVerifier:
     """Legacy rows are routing history; verify actual destinations on every run."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, records=()):
         self.cfg = cfg
         self.files = FileVerifier()
         self.conn = None
         self.has_archives = False
         self.has_routed_at = False
+        self.group_sources = {}
+        for record in records:
+            sources = self.group_sources.setdefault(core.url_key(record["url"]), [])
+            if record["source"] not in sources:
+                sources.append(record["source"])
         path = Path(cfg["ledger"]).expanduser()
         if path.exists():
             self.conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
@@ -140,6 +145,38 @@ class ArchiveVerifier:
             evidence["reason"] = "Routing request is newer than the owner attestation cutoff"
         return evidence
 
+    def file_evidence(self, url, kind, candidates):
+        checked, seen = [], set()
+        for actual_kind, path, origin in candidates:
+            path = os.path.abspath(os.path.expanduser(path))
+            key = (actual_kind, path)
+            if key in seen:
+                continue
+            seen.add(key)
+            evidence = self.files.check(actual_kind, path, url)
+            evidence["origin"] = origin
+            if evidence["verified"]:
+                return evidence
+            checked.append(evidence)
+        if checked:
+            evidence = checked[0]
+            evidence["checked_paths"] = [e["path"] for e in checked]
+            return evidence
+        return pending(kind, url, "No saved artifact path recorded")
+
+    def group_note_candidates(self, url, artifacts, tags):
+        candidates = [(a["spec"]["type"], a["path"], "recorded") for a in artifacts
+                      if a.get("path") and a.get("spec", {}).get("type") in destinations.TYPES
+                      and a["spec"]["type"] != "goodlinks"]
+        gmap = GroupMap(self.cfg.get("group_map", {}), self.cfg.get("group_tag_format", "tg/{group}"))
+        # Collection merged source tags using url_key. Reconstruct possible
+        # note paths with that key, but require an exact full saved link.
+        for tag in list(tags) + self.group_sources.get(core.url_key(url), []):
+            note = gmap.note_for([tag])
+            if note:
+                candidates.append(("group_list", destinations.resolve_path(note[1], self.cfg["vault_path"]), "configured"))
+        return candidates
+
     def check(self, url, tags=()):
         category, artifacts, routed_at = self.lookup(url)
         sends = self.cfg["categories"].get(category, {}).get("send", [])
@@ -148,27 +185,29 @@ class ArchiveVerifier:
         evidence = []
         for i, spec in enumerate(sends):
             kind = spec["type"]
-            artifact = next((a for a in artifacts if a.get("index") == i and a.get("spec") == spec), None)
             if kind == "goodlinks":
                 evidence.append(self.goodlinks_evidence(category, url, routed_at))
                 continue
-            path = artifact.get("path") if artifact else None
-            if not path and kind in ("list", "media_list"):
-                path = destinations.resolve_path(spec["file"], self.cfg["vault_path"])
-            elif not path and kind == "group_list":
-                note = GroupMap(self.cfg.get("group_map", {}), self.cfg.get("group_tag_format", "tg/{group}")).note_for(tags)
-                if note:
-                    path = destinations.resolve_path(note[1], self.cfg["vault_path"])
-            if path:
-                evidence.append(self.files.check(kind, path, url))
-            else:
-                evidence.append(pending(kind, url, "No saved artifact path recorded"))
+            if kind == "group_list":
+                evidence.append(self.file_evidence(url, kind, self.group_note_candidates(url, artifacts, tags)))
+                continue
+            candidates = [(kind, a["path"], "recorded") for a in artifacts
+                          if a.get("index") == i and a.get("spec") == spec and a.get("path")]
+            if kind in ("list", "media_list"):
+                candidates.append((kind, destinations.resolve_path(spec["file"], self.cfg["vault_path"]), "configured"))
+            if kind == "safari_bookmarks" and not candidates:
+                missing = pending(kind, url, "Legacy bookmark route: no artifact recorded")
+                missing["legacy"] = True
+                evidence.append(missing)
+                continue
+            evidence.append(self.file_evidence(url, kind, candidates))
         return category, evidence
 
 
 def build_manifest(records, cfg, snapshot, held_keys=()):
     """IDs identify rows in this manifest, not live tabs or group objects."""
-    verifier = ArchiveVerifier(cfg)
+    records = list(records)
+    verifier = ArchiveVerifier(cfg, records)
     manifest_id = str(uuid.uuid4())
     items = []
     rules = core.TagRules(cfg)
@@ -178,14 +217,18 @@ def build_manifest(records, cfg, snapshot, held_keys=()):
             category, evidence = verifier.check(url, [record["source"]])
             verified = bool(evidence) and all(e["verified"] for e in evidence)
             attested = bool(evidence) and not verified and all(e["verified"] or e["attested"] for e in evidence)
+            legacy = (not verified and not attested and any(e.get("legacy") for e in evidence)
+                      and all(e["verified"] or e["attested"] or e.get("legacy") for e in evidence))
             held = core.url_key(url) in held_keys
             excluded = rules.should_skip(url) or category == "skip"
             policy = cfg["categories"].get(category, {}).get("close_tab", category != "skip")
             kept_domain = any(d.lower() in core.host_of(url) for d in cfg.get("close_tabs_keep_domains", []))
+            archive_status = "verified" if verified else "attested" if attested else "legacy" if legacy else "pending"
             items.append({"occurrence_id": f"{manifest_id}:{index}", "ordinal": index,
                           "source": record["source"], "title": record["title"], "url": url,
                           "category": category, "archive_verified": verified, "archive_attested": attested,
-                          "status": "held" if held else "skipped" if excluded else "verified" if verified else "attested" if attested else "pending",
+                          "archive_legacy": legacy,
+                          "status": "held" if held else "skipped" if excluded else archive_status,
                           "eligible_for_review": (verified or attested) and not held and not excluded and bool(policy) and not kept_domain,
                           "destinations": evidence, "live_target": None, "closure_approved": False})
     finally:

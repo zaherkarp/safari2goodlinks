@@ -246,7 +246,7 @@ class TriageE2E(unittest.TestCase):
             self.assertIn("Ready for live review (1)", r.stdout)
             self.assertRegex(r.stdout, r"keebs\s+\(1 tabs\)")
             # GoodLinks acceptance is pending; localhost was never archived.
-            self.assertRegex(r.stdout, r"to-read\s+0 of 2 archive links verified; 0 attested, 2 pending; 0 held")
+            self.assertRegex(r.stdout, r"to-read\s+0 of 2 archive links verified; 0 attested, 0 legacy, 2 pending; 0 held")
             self.assertIn("Local", r.stdout.split("Keep")[1])
 
     def test_missing_source_is_a_warning_not_a_failure(self):

@@ -109,9 +109,14 @@ class Ledger:
         )
 
     def record_artifacts(self, url, category, artifacts):
+        previous = self.conn.execute("SELECT artifacts FROM archives WHERE url = ?", (url,)).fetchone()
+        merged = json.loads(previous[0]) if previous else []
+        for artifact in artifacts:
+            if artifact not in merged:
+                merged.append(artifact)
         self.conn.execute(
             "INSERT OR REPLACE INTO archives (url, category, artifacts, recorded_at) VALUES (?, ?, ?, ?)",
-            (url, category, json.dumps(artifacts), datetime.now(timezone.utc).isoformat()),
+            (url, category, json.dumps(merged), datetime.now(timezone.utc).isoformat()),
         )
 
     # -- guesses / decisions (learning) ------------------------------------

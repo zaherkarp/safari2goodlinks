@@ -703,7 +703,9 @@ def cmd_review(args):
         return 1
     verified = sum(it["archive_verified"] for it in manifest["items"])
     attested = sum(it["archive_attested"] for it in manifest["items"])
-    warn(f"Review: {len(manifest['items'])} tab occurrences; {verified} verified, {attested} owner-attested. No closures approved.")
+    legacy = sum(it["archive_legacy"] for it in manifest["items"])
+    warn(f"Review: {len(manifest['items'])} tab occurrences; {verified} verified, "
+         f"{attested} owner-attested, {legacy} legacy. No closures approved.")
     return 0
 
 
@@ -720,15 +722,16 @@ def cmd_groups(args):
     print(f"Ready for live review ({len(ready)}): verified or owner-attested evidence, no held items")
     for g in ready:
         print(f"  {g['group']}  ({g['total']} tabs): {g['saved']} verified, {g['attested']} attested")
-    print(f"\nKeep ({len(rep) - len(ready)}): pending evidence, held items, or keep policy")
+    print(f"\nKeep ({len(rep) - len(ready)}): pending evidence, legacy artifacts, held items, or keep policy")
     for g in rep:
         if g["keep"]:
             print(f"  {g['group']}  {g['saved']} of {g['total']} archive links verified; "
-                  f"{g['attested']} attested, {g['open']} pending; {g['held']} held")
+                  f"{g['attested']} attested, {g['legacy']} legacy, {g['open']} pending; {g['held']} held")
             if args.tabs:
                 for t in g["keep"]:
                     print(f"      {t[:90]}")
     print("\nSnapshot only. Refresh it and reconcile live tabs. No group is approved for deletion.")
+    print(f"Legacy bookmark routes: {sum(g['legacy'] for g in rep)} (no artifact recorded; unverified).")
     print("Verification checks links currently present in destination files. "
           "Clearing media inbox lines after enrich makes those tabs pending again; enriched notes are not checked.")
     return 0

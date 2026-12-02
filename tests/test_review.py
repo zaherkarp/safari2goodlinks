@@ -204,7 +204,7 @@ class ReviewTests(unittest.TestCase):
             self.assertIn("not independently confirmed", evidence["reason"])
             self.assertEqual(rows[later]["status"], "pending")
             self.assertEqual(rows[other]["status"], "pending")
-            self.assertIn("0 of 3 archive links verified; 1 attested, 2 pending", e.run("groups").stdout)
+            self.assertIn("0 of 3 archive links verified; 1 attested, 0 legacy, 2 pending", e.run("groups").stdout)
             self.assertEqual(Path(cfg["ledger"]).read_bytes(), before)
             self.assertFalse(Path(e.open_log).exists())
 
@@ -245,3 +245,99 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("0 of 1 archive links verified", result.stdout)
             self.assertIn("Clearing media inbox lines after enrich makes those tabs pending again", result.stdout)
+
+    def test_group_duplicates_verify_only_in_known_destination_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Env(d, [], groups={"First": [("A", A)], "Second": [("A again", A)]})
+            cfg = e.config()
+            cfg["group_map"] = {"First": {"note": "First.md"}, "Second": {"note": "Second.md"}}
+            e.save_config(cfg)
+            first = Path(e.vault, "First.md")
+            first.write_text(f"- [A]({A})\n")
+            Path(e.vault, "Second.md").write_text(f"- [Different fragment]({C})\n")
+            Path(e.vault, "Unconfigured.md").write_text(f"- [Not an allowed destination]({A})\n")
+            ledger = route.Ledger(cfg["ledger"])
+            ledger.record(A, "A", "group-notes")
+            ledger.close()
+            before = Path(cfg["ledger"]).read_bytes()
+            rows = json.loads(e.run("review").stdout)["items"]
+            self.assertTrue(all(r["archive_verified"] for r in rows))
+            self.assertEqual({r["destinations"][0]["path"] for r in rows}, {str(first)})
+            first.write_text("# Link removed\n")
+            rows = json.loads(e.run("review").stdout)["items"]
+            self.assertTrue(all(r["status"] == "pending" for r in rows))
+            self.assertEqual(Path(cfg["ledger"]).read_bytes(), before)
+
+    def test_group_note_candidates_use_collection_key_but_match_exact_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            url = "https://example.org/tool#"
+            e = Env(d, [], groups={"First": [("Tool", url)], "Second": [("Tool", url[:-1])]})
+            cfg = e.config()
+            cfg["group_map"] = {"First": {"note": "First.md"}, "Second": {"note": "Second.md"}}
+            e.save_config(cfg)
+            Path(e.vault, "First.md").write_text("# No link\n")
+            second = Path(e.vault, "Second.md")
+            second.write_text(f"- [Tool]({url})\n")
+            ledger = route.Ledger(cfg["ledger"])
+            ledger.record(url, "Tool", "group-notes")
+            ledger.close()
+            rows = json.loads(e.run("review").stdout)["items"]
+            self.assertTrue(rows[0]["archive_verified"])
+            self.assertEqual(rows[0]["destinations"][0]["path"], str(second))
+            self.assertFalse(rows[1]["archive_verified"])
+            second.write_text(f"- [Different full URL]({url[:-1]})\n")
+            rows = json.loads(e.run("review").stdout)["items"]
+            self.assertFalse(rows[0]["archive_verified"])
+
+    def test_rerecording_merges_recorded_artifact_paths(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = Env(d, [], groups={"Review": [("A", A)]})
+            cfg = e.config()
+            cfg["group_map"] = {"Review": {"note": "Current.md"}}
+            e.save_config(cfg)
+            earlier = Path(e.vault, "Earlier.md")
+            earlier.write_text(f"- [A]({A})\n")
+            latest = Path(e.vault, "Latest.md")
+            old_artifact = {"index": 0, "spec": {"type": "list", "file": "Earlier.md"}, "path": str(earlier)}
+            new_artifact = {"index": 0, "spec": {"type": "group_list"}, "path": str(latest)}
+            ledger = route.Ledger(cfg["ledger"])
+            try:
+                ledger.record(A, "A", "group-notes")
+                ledger.record_artifacts(A, "group-notes", [old_artifact])
+                ledger.record_artifacts(A, "group-notes", [new_artifact])
+                ledger.record_artifacts(A, "group-notes", [new_artifact])
+                saved = json.loads(ledger.conn.execute("SELECT artifacts FROM archives WHERE url = ?", (A,)).fetchone()[0])
+                self.assertEqual({a["path"] for a in saved}, {str(earlier), str(latest)})
+                self.assertEqual(len(saved), 2)
+            finally:
+                ledger.close()
+            row = json.loads(e.run("review").stdout)["items"][0]
+            self.assertTrue(row["archive_verified"])
+            self.assertEqual(row["destinations"][0]["type"], "list")
+            self.assertEqual(row["destinations"][0]["path"], str(earlier))
+
+    def test_legacy_bookmarks_have_separate_count_without_directory_search(self):
+        with tempfile.TemporaryDirectory() as d:
+            url = "https://example.org/"
+            e = Env(d, [], groups={"Bookmarks": [("Home", url)]})
+            cfg = e.config()
+            inbox = Path(e.vault, "bookmarks", "Bookmarks inbox.md")
+            inbox.write_text(f"- [Home]({url})\n")
+            Path(e.downloads, "tab-triage-bookmarks-2026-11-29-1200.html").write_text(f'<a href="{url}">Home</a>')
+            ledger = route.Ledger(cfg["ledger"])
+            ledger.record(url, "Home", "bookmark")
+            ledger.close()
+            before = Path(cfg["ledger"]).read_bytes()
+            row = json.loads(e.run("review").stdout)["items"][0]
+            self.assertEqual(row["status"], "legacy")
+            self.assertTrue(row["archive_legacy"])
+            self.assertFalse(row["archive_verified"])
+            self.assertFalse(row["eligible_for_review"])
+            self.assertIn("Legacy bookmark route: no artifact recorded", row["destinations"][0]["reason"])
+            self.assertNotIn("path", row["destinations"][0])
+            self.assertTrue(row["destinations"][1]["verified"])
+            self.assertIn("1 legacy, 0 pending", e.run("groups").stdout)
+            inbox.write_text("# Link removed\n")
+            row = json.loads(e.run("review").stdout)["items"][0]
+            self.assertEqual(row["status"], "pending")
+            self.assertEqual(Path(cfg["ledger"]).read_bytes(), before)

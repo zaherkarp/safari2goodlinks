@@ -144,7 +144,7 @@ class GroupMap:
 # -- groups report -------------------------------------------------------------
 
 def group_report(items, prefix):
-    """Count verified, attested and pending evidence for every occurrence."""
+    """Count verified, attested, legacy and pending evidence per occurrence."""
     groups = {}
     for item in items:
         if item["source"].startswith(prefix):
@@ -153,10 +153,12 @@ def group_report(items, prefix):
     for name, tabs in groups.items():
         saved = sum(t["archive_verified"] for t in tabs)
         attested = sum(t["archive_attested"] for t in tabs)
+        legacy = sum(t["archive_legacy"] for t in tabs)
         held = sum(t["status"] == "held" for t in tabs)
         keep = [t["title"] or t["url"] for t in tabs if not t["eligible_for_review"]]
-        out.append({"group": name, "total": len(tabs), "saved": saved, "attested": attested, "held": held,
-                    "open": len(tabs) - saved - attested, "keep": keep})
+        out.append({"group": name, "total": len(tabs), "saved": saved, "attested": attested,
+                    "legacy": legacy, "held": held,
+                    "open": len(tabs) - saved - attested - legacy, "keep": keep})
     return sorted(out, key=lambda g: (len(g["keep"]) > 0, g["group"]))
 
 

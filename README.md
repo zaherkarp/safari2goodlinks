@@ -102,6 +102,16 @@ manifest's original URL. A verified bookmarks HTML file is an archive artifact;
 it does not confirm import into Safari. A verified note link does not preserve
 unsaved page state.
 
+For duplicate group-note occurrences, an exact saved link in any recorded
+destination file is sufficient. Review also checks the configured notes for
+that URL's snapshot occurrences. Historical collection keys are used only to
+reconstruct possible note destinations, including source tags merged across
+fragment variants. The link comparison still preserves the full saved URL.
+Review reads only these explicit paths, never scans the vault, and reports
+the actual matching file. Re-recording a URL merges its artifact records so
+earlier saved paths remain available. Other required destinations are still
+checked separately.
+
 Verification describes links present in a destination file right now. Clearing
 media inbox lines after `enrich` makes those tabs pending again. Review does not
 follow the enriched output notes or preserve permanent verification receipts.
@@ -139,9 +149,14 @@ Updating the cutoff is a new owner decision. No real attestation is enabled by
 default.
 
 Existing ledger rows are preserved; legacy note destinations can be verified
-from their current files. Legacy bookmark exports without a recorded artifact
-path remain pending. Nothing inherits verification from a fragment-stripped
-URL match.
+from their current files. A legacy bookmark route with no recorded export path
+is reported as `legacy`, with `archive_legacy: true`, when its other destinations
+verify. It stays unverified and ineligible for review readiness. `groups` counts
+these separately from pending items. The list destination remains visible as
+verified evidence, while the missing export receipt remains explicit. Dated
+filenames are not guessed and Downloads is not scanned. If another required
+file is also missing, the row stays pending. Nothing inherits verification
+from a fragment-stripped URL match.
 
 Ordinary `apply` and scheduled `auto` never close tabs, even with an old
 `"close_tabs": true` setting. There is no closing command in this version.
