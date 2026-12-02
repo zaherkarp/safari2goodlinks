@@ -1,6 +1,6 @@
 # tab-triage
 
-Get piled-up Safari tabs out and sorted into the places they belong. Tabs come from every window on your Mac, from your Tab Groups, and from your iPhone and iPad. Each tab gets a guessed category. You correct the guesses in a markdown file, and each tab is then sent to its category's destinations and closed.
+Get piled-up Safari tabs out and sorted into the places they belong. Tabs come from every window on your Mac, from your Tab Groups, and from your iPhone and iPad. Each tab gets a guessed category. You correct the guesses in a markdown file, and each tab is then sent to its category's destinations. Tabs stay open; cleanup is manual in Safari.
 
 Categories are yours to define. The starting config has:
 
@@ -21,6 +21,7 @@ It runs on macOS with the system Python 3 and needs no other dependencies. It do
 
 - [Setup](#setup)
 - [The loop](#the-loop)
+- [Verify archives before cleanup](#verify-archives-before-cleanup)
 - [Categories and destinations](#categories-and-destinations)
 - [Tab Groups decide](#tab-groups-decide)
 - [Rules: how tabs are guessed](#rules-how-tabs-are-guessed)
@@ -66,7 +67,8 @@ Set `vault_path` in `config/rules.json` if your Obsidian vault is not at the def
 ./bin/tab-triage enrich              # media inbox -> notes for the media dashboard (needs network;
                                      # needs the deterministic-media-metadata-generator repo, see "enrich" in the rules)
 ./bin/tab-triage status
-./bin/tab-triage groups [--tabs]       # which Tab Groups are fully saved, so safe to delete in Safari (read-only; --tabs lists the tabs still to keep)
+./bin/tab-triage groups --tabs       # archive evidence by group; no deletion approval
+./bin/tab-triage review --output /tmp/tab-review.json  # creates a new JSON manifest
 ```
 
 The triage file has one `## section` per category, after two holding sections: `unsorted` and `check`. A comment at the top says where each section goes. Editing it:
@@ -76,11 +78,92 @@ The triage file has one `## section` per category, after two holding sections: `
 - Deleting a line drops it for this run. It comes back next time if the tab is still open; to stop seeing it, put it under `skip`.
 - Lines under a heading that is not a category, for example after you rename one, are kept as `unsorted`. They are never dropped.
 
-`apply` sends each section to its destinations and closes those tabs. It records every URL in a ledger (`~/.tab-triage/ledger.db`), and `collect` hides ledger URLs, so a tab you keep open is only sorted once. Use `--include-seen` to show them anyway.
+`apply` sends each section to its destinations and keeps tabs open. It records every URL in a ledger (`~/.tab-triage/ledger.db`), and `collect` hides ledger URLs, so a tab you keep open is only sorted once. Use `--include-seen` to show them anyway. A routing record means the destination operation completed; it does not independently prove storage in GoodLinks.
 
 If a destination fails, those lines stay in the triage file, `apply` exits 2, and running `apply` again retries them.
 
 Running `collect` again before `apply` adds only the new tabs and leaves your edits alone. `collect --force` starts the file fresh.
+
+## Verify archives before cleanup
+
+`review` reads the configured Tab Group database snapshot and checks existing
+destinations without sending links or changing the ledger. Its JSON preserves
+every occurrence and full original URL, including query strings and fragments.
+Each row has a manifest-local occurrence ID, destination evidence, and a pending,
+verified or attested state. These IDs do not address live tabs. No manifest approves a
+closure. Without `--output`, JSON goes to stdout; an output path must be new.
+
+File destinations are checked for the exact saved link after writing and again
+during review. Media deduplication keeps different fragments as separate links;
+rerouting the same full saved URL does not add another line. Evidence names the
+file, saved URL, check time, and file hash.
+Tracking parameters removed by the configured writer remain present in the
+manifest's original URL. A verified bookmarks HTML file is an archive artifact;
+it does not confirm import into Safari. A verified note link does not preserve
+unsaved page state.
+
+For duplicate group-note occurrences, an exact saved link in any recorded
+destination file is sufficient. Review also checks the configured notes for
+that URL's snapshot occurrences. Historical collection keys are used only to
+reconstruct possible note destinations, including source tags merged across
+fragment variants. The link comparison still preserves the full saved URL.
+Review reads only these explicit paths, never scans the vault, and reports
+the actual matching file. Re-recording a URL merges its artifact records so
+earlier saved paths remain available. Other required destinations are still
+checked separately.
+
+Verification describes links present in a destination file right now. Clearing
+media inbox lines after `enrich` makes those tabs pending again. Review does not
+follow the enriched output notes or preserve permanent verification receipts.
+`groups` prints this limitation.
+
+GoodLinks URL-scheme acceptance does not confirm storage, so those requests are
+pending by default. The smallest owner override is an explicit category
+`archive_attestation` in the rules file, for example:
+
+```json
+"read": {
+  "send": [{"type": "goodlinks"}],
+  "archive_attestation": {
+    "by": "owner",
+    "at": "2026-12-01T12:00:00Z",
+    "routed_through": "2026-11-30T23:59:59Z",
+    "note": "I accept the GoodLinks requests in this batch."
+  }
+}
+```
+
+Only set this after the owner chooses to accept the specified requests. It
+applies to GoodLinks destinations for known exact-URL routing records in that
+category at or before `routed_through`. Later requests, unknown routing times
+and other categories stay pending. Both timestamps need a timezone; the cutoff
+cannot follow `at`. Invalid records stay pending with a reason.
+
+This records the owner's acceptance, not confirmed GoodLinks storage. Manifest
+destinations include the attestation record with `attested: true` and
+`verified: false`. A row is `attested` only when every destination is verified
+or attested and at least one needs attestation. `archive_attested` and
+`archive_verified` are separate, mutually exclusive flags; `groups` lists their
+counts separately. Missing file evidence cannot be replaced by an attestation.
+Updating the cutoff is a new owner decision. No real attestation is enabled by
+default.
+
+Existing ledger rows are preserved; legacy note destinations can be verified
+from their current files. A legacy bookmark route with no recorded export path
+is reported as `legacy`, with `archive_legacy: true`, when its other destinations
+verify. It stays unverified and ineligible for review readiness. `groups` counts
+these separately from pending items. The list destination remains visible as
+verified evidence, while the missing export receipt remains explicit. Dated
+filenames are not guessed and Downloads is not scanned. If another required
+file is also missing, the row stays pending. Nothing inherits verification
+from a fragment-stripped URL match.
+
+Ordinary `apply` and scheduled `auto` never close tabs, even with an old
+`"close_tabs": true` setting. There is no closing command in this version.
+`groups` reports snapshot evidence, never permission to delete a live group.
+Closure code requires a separate PR after a disposable three-tab runtime test.
+The acceptance contract is in
+[`docs/cleanup-acceptance.md`](docs/cleanup-acceptance.md).
 
 ## Categories and destinations
 
@@ -111,7 +194,7 @@ Notes on destinations:
 - Writers only add lines. They never rewrite what is already in a note.
 - A missing folder inside the vault is created. A missing vault is an error, because it usually means `vault_path` is wrong.
 - A category with several destinations counts a tab as sent only if all of them succeed.
-- `"close_tab": false` keeps a category's tabs open. `skip` defaults to this, since skipped tabs are things like webmail.
+- `"close_tab": false` keeps a category out of review readiness. All routing commands leave tabs open. `skip` defaults to this policy.
 - `skip` always exists, even if the config leaves it out.
 - `unsorted` and `check` are reserved.
 
@@ -165,7 +248,7 @@ Matching is forgiving. Group names match case-insensitively, with spaces and das
 
 Tabs from groups with no entry, and tabs not in any group, are guessed from their URL as usual. Each `collect` lists unmapped groups, and mappings that matched no tab, so typos show up.
 
-Once a group's tabs are saved, delete the group in Safari (right-click, then Delete Tab Group). The tool can't delete Tab Groups, because that would mean writing to Safari's own files.
+After independently verifying archives, reconciling the live group and approving the exact action, delete the group in Safari (right-click, then Delete Tab Group). The tool does not automate group deletion. Safari's installed scripting dictionary has no Tab Group object.
 
 ### The check section (dead letters)
 
@@ -249,9 +332,9 @@ None of the media rules are automatic.
 The schedule runs `tab-triage auto` through launchd, macOS's job scheduler. If the Mac is asleep at the scheduled time, the job runs when it wakes. If the Mac is shut down, that run is skipped. Each `auto` run:
 
 1. collects new tabs into the triage file, keeping your edits;
-2. immediately sends tabs matched by `"auto": true` rules, and closes them;
+2. immediately sends tabs matched by `"auto": true` rules, keeping tabs open;
 3. lists what it sent under `## sent automatically` at the bottom of the triage file, so you can spot a bad rule. The list is cleared on the next `apply`;
-4. shows a notification such as "14 tabs to sort, 6 sent automatically, 5 closed".
+4. shows a notification such as "14 tabs to sort, 6 sent automatically".
 
 Afterwards:
 
@@ -323,8 +406,8 @@ Each database is copied to a temporary folder before it is read, so Safari's own
 
 Two limits on closing tabs:
 
-- Only tabs in open windows on this Mac can be closed. Tabs on other devices and in closed Tab Groups stay put.
-- I don't know whether AppleScript can close pinned tabs. If yours must never close, list their domains in `close_tabs_keep_domains`.
+- Review uses snapshot evidence and supplies no live tab identity or closure approval.
+- Categories with `close_tab: false` and domains in `close_tabs_keep_domains` stay out of review readiness.
 
 **Unverified:** Apple does not document either database. The readers check for the tables and columns they expect. If Safari has changed them, the reader prints the schema it found and skips that source. To see the real schemas:
 
@@ -347,7 +430,7 @@ Every key in `config/rules.json` is optional. A file with only `category_rules` 
 | `group_tag_format` | `"tg/{group}"`. Tag added to tabs from a Tab Group |
 | `bookmark_bare_domains` | `true` |
 | `auto_route` | `true` |
-| `close_tabs` | `true`. Master switch for closing tabs |
+| `close_tabs` | `false`. Legacy setting; this version has no closing command |
 | `close_tabs_keep_domains` | `[]` |
 | `learn` | `{"enabled": true, "min_count": 3, "min_share": 0.8}` |
 | `page_hints` | `"off"`. Or `"unsorted"`, `"all"` |
@@ -379,7 +462,8 @@ Every key in `config/rules.json` is optional. A file with only `category_rules` 
 ```
 bin/tab-triage                        the command
 lib/core.py                           URLs, tags, markdown escaping, GoodLinks save
-lib/collect.py                        windows, Tab Groups and iCloud Tabs readers; closing tabs
+lib/collect.py                        windows, Tab Groups and iCloud Tabs readers
+lib/review.py                         read-only archive evidence and occurrence-preserving manifests
 lib/classify.py                       rules -> guessed category
 lib/destinations.py                   destination types and config checks
 lib/groups.py                         Tab Group mapping and the check section
@@ -388,7 +472,7 @@ lib/triage.py                         triage file render and parse
 lib/learn.py                          learned rules and sorting statistics
 lib/hints.py                          page labels
 lib/schedule.py, lib/notify.py        launchd job and notification
-scripts/export_all_windows.applescript, close_tabs.applescript, select_tab_group.applescript
+scripts/export_all_windows.applescript, select_tab_group.applescript
 config/rules.json                     categories, rules and settings
 tests/                                python3 -m unittest discover -s tests
 ```

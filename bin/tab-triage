@@ -5,10 +5,11 @@
             (iPhone/iPad). Drop unsaveable URLs and anything already routed,
             guess a category for each, and add them to the triage file.
   (edit)    Open the triage file, move lines between sections.
-  apply     Send each section to its destinations, close those tabs, record
+  apply     Send each section to its destinations, record
             what you changed so the guesses improve, and clear the file.
   auto      What the schedule runs: collect, send tabs matched by rules
-            marked "auto" straight away, close them, and notify you.
+            marked "auto" straight away, and notify you. Tabs stay open.
+  review    Verify archive links and export every snapshot tab occurrence.
   enrich    Turn the media inbox into notes the media dashboard can query.
   status    Categories, triage file, ledger, learned rules, and whether
             page labels would help.
@@ -29,9 +30,10 @@ import fcntl
 import json
 import os
 import shutil
+import sqlite3
 import sys
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 
 # Resolve lib/ relative to this file (following a symlink, e.g. one placed
 # in ~/bin) so the command works from any working directory.
@@ -47,6 +49,7 @@ import groups  # noqa: E402
 import hints  # noqa: E402
 import learn  # noqa: E402
 import route  # noqa: E402
+import review  # noqa: E402
 import schedule  # noqa: E402
 from classify import UNSORTED, Classifier, Guess  # noqa: E402
 from groups import CHECK, GROUP_NOTES, LOOKS_LIKE, GroupMap  # noqa: E402
@@ -80,9 +83,8 @@ DEFAULTS = {
     "bookmark_bare_domains": True,
     # Let `auto` send tabs matched by rules marked "auto": true.
     "auto_route": True,
-    # Close tabs in open windows after they are routed. Per category with
-    # "close_tab"; "skip" defaults to false. Domains listed here never close.
-    "close_tabs": True,
+    # Legacy setting: no command in this version closes tabs.
+    "close_tabs": False,
     "close_tabs_keep_domains": [],
     # Learn from what you move by hand.
     "learn": {"enabled": True, "min_count": 3, "min_share": 0.8},
@@ -230,18 +232,6 @@ def make_classifier(tcfg, ledger):
     lc = tcfg["learn"]
     learned = learn.learned_rules(ledger.conn, lc["min_count"], lc["min_share"]) if lc.get("enabled", True) else []
     return Classifier(tcfg, category_names(tcfg), learned), learned
-
-
-def close_tabs(items, tcfg, dry_run=False):
-    """Close routed tabs. Returns count; warns instead of failing."""
-    keys = route.tabs_to_close(items, tcfg["categories"], tcfg)
-    if not keys or dry_run:
-        return 0
-    try:
-        return collect.close_window_tabs(REPO_DIR, keys)
-    except collect.CollectError as e:
-        warn(f"Warning: could not close tabs: {e}")
-        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -422,7 +412,7 @@ def _collect(args, tcfg, path, auto):
                     ledger.remember_guess(it.url, it.category, guesses[id(it)].why)
                     review.append(it)
                 ledger.commit()
-            closed = close_tabs(routed["routed_items"], tcfg)
+            closed = 0  # Scheduled routing never closes tabs.
             write_triage(path, existing + review, "pending", tcfg, sent)
             ledger.prune_guesses(core.url_key(it.url) for it in existing + review)
             ledger.commit()
@@ -525,8 +515,7 @@ def _apply(args, tcfg, path):
             for it in groups[c]:
                 tags = f"  tags: {' '.join(it.tags)}" if it.tags else ""
                 print(f"[{c:{width}}] {where}  {it.url}{tags}")
-        n_close = len(route.tabs_to_close([it for c in names for it in groups[c]], cats, tcfg))
-        warn(f"Dry run: nothing written. Would close up to {n_close} tabs. "
+        warn("Dry run: nothing written or closed. "
              f"unsorted={len(groups[UNSORTED])} check={len(groups[CHECK])} stay in the file"
              + (f", {len(deferred)} more wait for the next apply (--limit)." if deferred else "."))
         report_lint(lint_items(items, tcfg))
@@ -548,7 +537,6 @@ def _apply(args, tcfg, path):
                                 datetime.now(), learn=tcfg["learn"].get("enabled", True))
     finally:
         ledger.close()
-    closed = close_tabs(res["routed_items"], tcfg)
 
     # Rewrite the triage file with only what is left: unsorted lines, plus
     # failures in their original section so `apply` can simply be re-run.
@@ -566,7 +554,9 @@ def _apply(args, tcfg, path):
     warn(f"{'unsorted:':{width}} {len(groups[UNSORTED])} kept for next time")
     if groups[CHECK]:
         warn(f"{'check:':{width}} {len(groups[CHECK])} still held (Tab Group and URL disagree)")
-    warn(f"{'closed:':{width}} {closed} tabs")
+    warn(f"{'closed:':{width}} 0 tabs")
+    if any(d["type"] == "goodlinks" for d in used):
+        warn("GoodLinks requests need independent storage confirmation; use review for archive evidence.")
     if deferred:
         warn(f"{'deferred:':{width}} {len(deferred)} left in the file; run apply again for the next batch")
     for p in res["written"]:
@@ -582,7 +572,7 @@ def _apply(args, tcfg, path):
     total = sum(len(groups[c]) for c in names)
     status = "PARTIAL_FAILURE" if failed else "OK"
     warn("")
-    warn(f"Done. total={total} saved={sum(res['routed'].values())} held={len(groups[UNSORTED]) + len(groups[CHECK])} "
+    warn(f"Done. total={total} routed={sum(res['routed'].values())} held={len(groups[UNSORTED]) + len(groups[CHECK])} "
          f"deferred={len(deferred)} failed={len(failed)} status={status}")
     return 2 if failed else 0
 
@@ -679,40 +669,71 @@ def cmd_lint(args):
 # status / forget
 # ---------------------------------------------------------------------------
 
-def cmd_groups(args):
-    """Read-only: which Tab Groups are fully saved and safe to delete in Safari."""
-    tcfg = load_config(args.rules)
+def review_manifest(tcfg, triage_file=None):
+    """Read existing state without creating or migrating the ledger."""
     tg = tcfg["sources"].get("tab_groups", {})
     if tg.get("method") != "db":
-        warn('groups needs sources.tab_groups.method = "db" (it reads SafariTabs.db).')
-        return 1
+        raise collect.CollectError('review needs sources.tab_groups.method = "db" (it reads SafariTabs.db).')
     gtf = tcfg.get("group_tag_format", "tg/{group}")
-    prefix = core.norm_tag(gtf.split("{group}", 1)[0])
-    try:
-        records = collect.from_tab_groups_db(tg["db_path"], gtf, tg.get("exclude", []))
-    except collect.CollectError as e:
-        warn(f"groups: {e}")
-        return 1
-    path = os.path.expanduser(args.file or tcfg["triage_file"])
+    records = collect.from_tab_groups_db(tg["db_path"], gtf, tg.get("exclude", []))
+    path = os.path.expanduser(triage_file or tcfg["triage_file"])
     held = set()
     if os.path.exists(path):
         held = {core.url_key(it.url) for it in read_triage(path, tcfg)[1]}
-    ledger = route.Ledger(tcfg["ledger"])
-    rules = core.TagRules(tcfg)
-    rep = groups.group_report(records, prefix, ledger.category_of, held, core.url_key, rules.should_skip)
-    ledger.close()
-    safe = [g for g in rep if not g["keep"]]
-    print(f"Safe to delete in Safari ({len(safe)}): every tab is saved")
-    for g in safe:
-        print(f"  {g['group']}  ({g['total']} tabs)")
-    print(f"\nKeep ({len(rep) - len(safe)}): tabs not saved yet")
+    snapshot_path = os.path.abspath(os.path.expanduser(tg["db_path"]))
+    snapshot = {"path": snapshot_path,
+                "modified_at": datetime.fromtimestamp(os.stat(snapshot_path).st_mtime, timezone.utc).isoformat()}
+    return review.build_manifest(records, tcfg, snapshot, held)
+
+
+def cmd_review(args):
+    tcfg = load_config(args.rules)
+    try:
+        manifest = review_manifest(tcfg, args.file)
+        text = json.dumps(manifest, indent=2, ensure_ascii=True) + "\n"
+        if args.output:
+            # Do not overwrite another manifest, the source DB, or a note.
+            fd = os.open(os.path.expanduser(args.output), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as output:
+                output.write(text)
+        else:
+            print(text, end="")
+    except (collect.CollectError, OSError, ValueError, sqlite3.Error) as e:
+        warn(f"review: {e}")
+        return 1
+    verified = sum(it["archive_verified"] for it in manifest["items"])
+    attested = sum(it["archive_attested"] for it in manifest["items"])
+    legacy = sum(it["archive_legacy"] for it in manifest["items"])
+    warn(f"Review: {len(manifest['items'])} tab occurrences; {verified} verified, "
+         f"{attested} owner-attested, {legacy} legacy. No closures approved.")
+    return 0
+
+
+def cmd_groups(args):
+    tcfg = load_config(args.rules)
+    try:
+        manifest = review_manifest(tcfg, args.file)
+    except (collect.CollectError, OSError, ValueError, sqlite3.Error) as e:
+        warn(f"groups: {e}")
+        return 1
+    prefix = core.norm_tag(tcfg.get("group_tag_format", "tg/{group}").split("{group}", 1)[0])
+    rep = groups.group_report(manifest["items"], prefix)
+    ready = [g for g in rep if not g["keep"]]
+    print(f"Ready for live review ({len(ready)}): verified or owner-attested evidence, no held items")
+    for g in ready:
+        print(f"  {g['group']}  ({g['total']} tabs): {g['saved']} verified, {g['attested']} attested")
+    print(f"\nKeep ({len(rep) - len(ready)}): pending evidence, legacy artifacts, held items, or keep policy")
     for g in rep:
         if g["keep"]:
-            print(f"  {g['group']}  {g['saved']} of {g['total']} saved; {g['held']} held, {g['open']} not in the file")
+            print(f"  {g['group']}  {g['saved']} of {g['total']} archive links verified; "
+                  f"{g['attested']} attested, {g['legacy']} legacy, {g['open']} pending; {g['held']} held")
             if args.tabs:
                 for t in g["keep"]:
                     print(f"      {t[:90]}")
-    print("\nThe snapshot is read from sources.tab_groups.db_path; refresh it before trusting this.")
+    print("\nSnapshot only. Refresh it and reconcile live tabs. No group is approved for deletion.")
+    print(f"Legacy bookmark routes: {sum(g['legacy'] for g in rep)} (no artifact recorded; unverified).")
+    print("Verification checks links currently present in destination files. "
+          "Clearing media inbox lines after enrich makes those tabs pending again; enriched notes are not checked.")
     return 0
 
 
@@ -852,12 +873,12 @@ def main(argv=None):
     c.add_argument("--only", nargs="+", choices=sources, default=sources, help="limit which sources are read")
     c.set_defaults(func=cmd_collect, auto=False, notify=False)
 
-    au = sub.add_parser("auto", help="collect, send 'auto' rule matches, close them, notify (what the schedule runs)")
+    au = sub.add_parser("auto", help="collect, send 'auto' rule matches, notify; keep tabs open")
     au.add_argument("--dry-run", action="store_true", help="print what would happen; send and write nothing")
     au.add_argument("--no-notify", dest="notify", action="store_false", help="skip the notification")
     au.set_defaults(func=cmd_collect, auto=True, notify=True, force=False, include_seen=False, only=sources)
 
-    a = sub.add_parser("apply", help="route each section, close those tabs, learn from your moves")
+    a = sub.add_parser("apply", help="route each section and learn from your moves; keep tabs open by default")
     a.add_argument("--dry-run", action="store_true", help="print the routing; write nothing")
     a.add_argument("--force", action="store_true", help="apply a file already marked applied")
     a.add_argument("--limit", type=int, metavar="N",
@@ -870,7 +891,11 @@ def main(argv=None):
     en.add_argument("--no-lookup", action="store_true", help="skip Wikidata; write plain notes")
     en.set_defaults(func=cmd_enrich)
 
-    gr = sub.add_parser("groups", help="which Tab Groups are fully saved and safe to delete in Safari (read-only)")
+    rv = sub.add_parser("review", help="verify archive links and export each snapshot tab occurrence as JSON")
+    rv.add_argument("--output", metavar="PATH", help="create a new manifest file; default: print JSON to stdout")
+    rv.set_defaults(func=cmd_review)
+
+    gr = sub.add_parser("groups", help="archive verification by Tab Group; no deletion approval (read-only)")
     gr.add_argument("--tabs", action="store_true", help="list the tabs still to keep in each group")
     gr.set_defaults(func=cmd_groups)
 

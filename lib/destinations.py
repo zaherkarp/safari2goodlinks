@@ -361,10 +361,10 @@ def write_media_list(dest: dict, items, vault: str) -> str:
             _default_header(path)
             + "\nFilled by tab-triage. Feed this file to enrich_media.py, then clear the lines it made notes for.\n"
         )
-    present = {core.url_key(u) for u in _LINK_URL_RE.findall(text)}
+    present = set(_LINK_URL_RE.findall(text))
     new_lines = []
     for it in items:
-        key = core.url_key(core.clean_url(it.url))
+        key = core.md_escape_url(core.clean_url(it.url))
         if key in present:
             continue
         present.add(key)

@@ -254,7 +254,7 @@ TABS = [
 
 
 class AutoE2E(unittest.TestCase):
-    def test_auto_sends_closes_and_notifies(self):
+    def test_auto_sends_keeps_tabs_and_notifies(self):
         with tempfile.TemporaryDirectory() as d:
             e = Env(d, TABS)
             r = e.run("auto")
@@ -267,11 +267,8 @@ class AutoE2E(unittest.TestCase):
 
             self.assertIn("stackoverflow.com/questions/9/x", _read(os.path.join(e.vault, "Tab inbox.md")))
 
-            # Closed: the paper and the Q&A tab. Never the skipped webmail.
-            closed = _read(os.path.join(e.bin, "close.log")).split()
-            self.assertEqual(sorted(closed), ["https://arxiv.org/abs/2401.00001",
-                                              "https://stackoverflow.com/questions/9/x"])
-            self.assertIn("Tabs closed:         2", r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(e.bin, "close.log")))
+            self.assertIn("Tabs closed:         0", r.stderr)
 
             text = _read(e.triage)
             self.assertIn("## sent automatically", text)
@@ -281,14 +278,14 @@ class AutoE2E(unittest.TestCase):
                              {("read", "https://writer.substack.com/p/essay"), ("unsorted", "https://odd.example/a/b")})
             self.assertEqual(len(sent), 3)
 
-            self.assertIn("Tab triage | 2 tabs to sort, 3 sent automatically, 2 closed",
+            self.assertIn("Tab triage | 2 tabs to sort, 3 sent automatically",
                           _read(os.path.join(e.bin, "notify.log")))
 
-            # Apply clears the sent list and closes what it routes.
+            # Apply clears the sent list and also keeps tabs open.
             r = e.run("apply")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertNotIn("sent automatically", _read(e.triage))
-            self.assertIn("https://writer.substack.com/p/essay", _read(os.path.join(e.bin, "close.log")))
+            self.assertFalse(os.path.exists(os.path.join(e.bin, "close.log")))
 
     def test_auto_with_nothing_new_is_quiet(self):
         with tempfile.TemporaryDirectory() as d:
